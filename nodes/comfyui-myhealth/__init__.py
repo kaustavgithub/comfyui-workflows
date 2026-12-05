@@ -36,7 +36,9 @@ TEXT_ENCODER = "umt5_xxl_fp8_e4m3fn_scaled.safetensors"
 VAE = "wan2.2_vae.safetensors"
 NEGATIVE = ("blurry, low quality, distorted body, extra limbs, extra fingers, deformed hands, bad anatomy, "
             "fused limbs, text, watermark, logo, subtitles, camera shake, cut, jump cut, multiple people, "
-            "cropped body, static, frozen")
+            "cropped body, static, frozen, close-up, zoomed in, out of frame, cut off head, cut off feet, "
+            "cut off hands, partial body, body leaving the frame, camera movement, panning, zooming, "
+            "missing equipment, floating weights, objects merging with the body, wrong exercise")
 
 
 def _gpu_index() -> int:
