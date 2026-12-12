@@ -39,10 +39,11 @@ HEADERS = {
     "reel_formats":
         "# 4. REEL FORMATS - Story: moods with a fixed job per photo, in order (made for reels).\n"
         "# A block per format; its mood also needs a line in 2. MOODS:\n"
-        "#   <mood name> | <least>-<most> words [| camera] [| ask: <word>, ...] [| ask line: <text>]\n"
+        "#   <mood name> | <least>-<most> words [| camera] [| name first] [| ask: <word>, ...] [| ask line: <text>]\n"
         "#   - <job of photo 1>\n"
         "#   - ...\n"
-        "# camera: the writer sees the camera settings. ask: the last narration must say one of these words,\n"
+        "# camera: the writer sees the camera settings. name first: a moment may open with its subject's name\n"
+        "# (else 'The mallard floats...' is rewritten). ask: the last narration must say one of these words,\n"
         "# else it is rewritten and finally gets the ask line. For another number of photos, the first and last\n"
         "# jobs stay and the middle ones are spread. {n}: the number of photos.\n",
     "writing_rules":
@@ -77,6 +78,9 @@ RULES = """\
 [lens] Talk about taking the shot, but never say 'photo', 'image', 'picture', 'frame' or 'slide'.
 [story !lens] Never mention a photo, image, picture, camera, frame, shot, slide or background.
 [format !lens] Never say 'photo', 'image', 'picture' or 'slide'.
+[format] Each moment tells the viewer one thing they can't see in the picture (the behaviour behind it, a fact from its 'reference', what the shot took), not just the subject, its pose and the light.
+[format] Don't open a moment with the subject's name and its pose ('The mallard floats...', 'Common goldeneye, ...'), and don't build two moments the same way.
+[format] Stock nature-film words (still, stillness, quiet, silent, serene, calm, fleeting, whisper, glint, catching the light) at most once in the whole story, the closing line included.
 Speak to the viewer, in short sentences that are easy to say aloud.
 Real-world facts (numbers, habits, abilities, records) may only come from the 'reference' text given for a moment; never invent or embellish one, and if there is no reference, use no facts.
 Don't label facts ('fun fact'). Use common names, never scientific names.
@@ -108,6 +112,7 @@ Write the post as separate parts:
 [youtube] 'title': the YouTube title, at most 70 characters, curious and specific, with the main key phrase early.
 'hook': a scroll-stopping first line of at most 10 words.
 'body': two or three short paragraphs, 50 to 90 words in all, separated by blank lines, in the video's tone, that tease the story without retelling it, with true details only from the narration, two or three fitting emojis, and two or three of the key phrases worked in naturally.
+Use stock nature words (still, stillness, quiet, serene, fleeting, whisper) at most once, and only if the video is about calm.
 'question': one short question to the viewer, to get comments.
 'cta': one short line inviting the viewer to {ask} for more stories like this. No hashtags in any of these.
 'hashtags': exactly {hashtags}, a mix of specific (the subjects, the place) and popular ones for this kind of video, no spaces, without the # sign.
@@ -128,6 +133,8 @@ def formats_text(formats):
         head = [name, f"{f['words'][0]}-{f['words'][1]} words"]
         if f.get("camera"):
             head.append("camera")
+        if f.get("name_first"):
+            head.append("name first")
         if f.get("ask"):
             head.append("ask: " + ", ".join(f["ask"]))
         if f.get("ask_line"):
@@ -180,6 +187,8 @@ def parse_formats(text):
                 current["words"] = (int(words[1]), int(words[2]))
             elif part == "camera":
                 current["camera"] = True
+            elif part == "name first":
+                current["name_first"] = True
             elif sep and key.strip() == "ask":
                 current["ask"] = tuple(w.strip().lower() for w in value.split(",") if w.strip())
             elif sep and key.strip() == "ask line":

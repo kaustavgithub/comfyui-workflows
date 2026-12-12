@@ -246,8 +246,9 @@ MOODS = {
     ),
     # Reel formats with a fixed job per photo (SHOT_LISTS).
     "mini-documentary": (
-        "A calm, observant, grounded and atmospheric wildlife documentary voice, in the style of BBC Earth: "
-        "unhurried, precise, quietly in awe. No social media slang, no exclamation marks."
+        "A grounded wildlife documentary voice, in the style of BBC Earth: precise and curious, about what the "
+        "animal does and why, and what is at stake for it; one small story, not a string of captions. No social "
+        "media slang, no exclamation marks."
     ),
     "photographer's craft": (
         "A wildlife photographer on the craft: authentic, technical yet accessible, appreciative of both the craft "
@@ -255,42 +256,53 @@ MOODS = {
         "the eye, timing); a camera setting only when it is the point."
     ),
     "species spotlight": (
-        "A visual curator presenting a gallery of birds: rhythmic, brisk and engaging, each line a crisp "
-        "spotlight on one bird."
+        "A host presenting a countdown of birds: rhythmic, brisk and engaging, each line one surprising, "
+        "specific thing about one bird, never a description of how it looks in the picture."
     ),
     "custom": "",
 }
 # Moods with a fixed job for each photo, in order, and the words per photo
 # (least, most); "camera": the writer sees the camera settings; "ask": the
 # last narration must say one of these words, else it is rewritten, and
-# finally gets "ask_line". For a number of photos other than the list's, the
+# finally gets "ask_line"; "name_first": a moment may open with its subject's
+# name (a countdown), else such an opening ("The mallard floats...") is rewritten. For a number of photos other than the list's, the
 # first and last jobs stay, the middle ones are spread. Never picked by auto:
 # they are made for reels.
 SHOT_LISTS = {
-    "mini-documentary": {"words": (8, 12), "jobs": [
-        "The hook: set the scene, the weather or the mood, and the patience waiting in the wild takes.",
-        "The discovery: spotting the subject, and how it meets the light or the foliage around it.",
-        "The detail: one behavioural detail, the texture of its feathers, or its posture.",
-        "The climax: the most striking thing in this moment (eye contact, the sharpest focus or its peak pose).",
-        "The sign-off: a poetic closing thought about capturing fleeting moments in nature.",
+    # 2026-11-22: 8-12 words a photo left room only for "The <species> <pose>, <light>" in every
+    # format (six reels alike); a 50 s reel of 5 photos has room for about 21 (_reel_words).
+    "mini-documentary": {"words": (14, 22), "jobs": [
+        "The hook: open on a question or a tension this animal lives with (finding food, the season, a rival, "
+        "the cold), not on its name and pose.",
+        "The discovery: what this animal is up to here and why, the behaviour behind what we see; one fact "
+        "from its 'reference' when it has one.",
+        "The detail: one thing the viewer would miss (a habit, how it is built for this, what it is about to do), "
+        "from its 'reference' when it has one.",
+        "The climax: the turn of the story, the moment that matters most for this animal.",
+        "The sign-off: a closing thought that answers the hook, in plain words.",
     ]},
-    "photographer's craft": {"words": (8, 12), "camera": True, "ask": ("prefer", "favourite", "favorite"),
+    "photographer's craft": {"words": (14, 22), "camera": True, "ask": ("prefer", "favourite", "favorite"),
                              "ask_line": "Which shot do you prefer?", "jobs": [
-        "The hook: the challenge of wildlife photography (fleeting light, tiny windows of opportunity).",
-        "Framing: the setting, the depth of field (the soft background blur), or how the subject separates "
-        "from the background.",
-        "Sharpness: the tack-sharp focus, the catchlight in its eye, or fine feather detail.",
-        "Timing: the mood, the colour palette, or the split-second timing of the pose.",
-        "The sign-off: why patience in the field pays off, then end by asking the viewer which shot they "
-        "prefer (say 'prefer').",
+        "The hook: the concrete problem this shot posed (the distance, the speed, the light at that hour from "
+        "'camera' and the note), as a challenge to the viewer.",
+        "Framing: one decision about the composition (where the subject sits, the clean background from the long "
+        "lens and the distance) and why it works.",
+        "Sharpness: one camera setting from this moment's 'camera', written exactly as it is there (for "
+        "example 1/2000 s or 600 mm; the voice says it in words), and what it did for this shot.",
+        "Timing: the split second the shot depended on, and what would have happened a moment later.",
+        "The sign-off: the lesson from these shots in one line, then ask the viewer which shot they prefer "
+        "(say 'prefer').",
     ]},
-    "species spotlight": {"words": (4, 10), "ask": ("favourite", "favorite"),
+    "species spotlight": {"words": (12, 20), "name_first": True, "ask": ("favourite", "favorite"),
                           "ask_line": "Comment your favourite, 1 to {n}.", "jobs": [
-        "The hook: a bold statement about the beauty of birds, introducing this first bird's standout feature.",
-        "Contrast: move on smoothly by contrasting this bird's colour, posture or mood with the one before.",
-        "Presence: the intensity, the stillness or the surroundings of this bird.",
-        "Character: the light on this bird and its distinct character.",
-        "Call to action: this last bird in a few words, then end by asking the viewer to comment their "
+        "The hook: this first bird by name and the one thing that makes it remarkable, a fact from its "
+        "'reference' when it has one.",
+        "Contrast: this bird by name against the one before: a different way of living (food, home, behaviour), "
+        "a fact from its 'reference' when it has one.",
+        "Surprise: this bird by name and something people don't know about it, from its 'reference' when it "
+        "has one, else what makes it stand out here.",
+        "Character: this bird by name and its personality, what it would be if it were a person.",
+        "Call to action: this last bird by name and its standout trait, then ask the viewer to comment their "
         "favourite, from 1 to {n} (say 'favourite').",
     ]},
 }
@@ -492,6 +504,10 @@ def _unsupported_numbers(text, reference):
         if digits and not re.search(rf"(?<![\d.]){re.escape(digits)}(?![\d])", ref):
             found.append(m.group().rstrip(".,"))
     found += [w for w in NUMBER_WORDS if re.search(rf"\b{w}s?\b", text, re.I) and w not in ref]
+    # A shutter speed in words ("a six-hundredth of a second"): the camera data has digits,
+    # so the check can't tell it from an invented one (the leopard's was 1/1600 s, 2026-11-22).
+    found += [m.group() for m in re.finditer(r"\b[\w-]*(?:hundredth|thousandth)s?\b", text, re.I)
+              if m.group().lower() not in ref]
     return found
 
 
@@ -566,9 +582,18 @@ def _training_pairs(records, writer, temperature, seed, k, mood):
     return pairs
 
 
+# Words a cut sentence must not end on ("...its neck in orange and.").
+_DANGLING = {"a", "an", "the", "and", "or", "but", "nor", "so", "yet", "of", "in", "on", "at", "to", "for", "with",
+             "by", "from", "into", "onto", "over", "under", "as", "its", "his", "her", "their", "our", "your", "my",
+             "this", "that", "these", "those", "is", "are", "was", "were", "than", "then", "while", "where", "when",
+             "which", "who", "whose", "like", "through", "across", "between", "against", "toward", "towards"}
+
+
 def _trim_words(text, most):
-    """Whole sentences of text, at most `most` words; a first sentence that is
-    longer alone is cut and closed with a full stop."""
+    """Whole sentences of text, at most `most` words. A first sentence that is
+    longer alone is cut at its last clause break (comma, dash, semicolon)
+    within the limit when that keeps at least half of it, else at the limit;
+    never on a dangling word ('and', 'the', 'in'); closed with a full stop."""
     import re
 
     kept, count = [], 0
@@ -580,7 +605,49 @@ def _trim_words(text, most):
         count += n
     if kept:
         return " ".join(kept)
-    return " ".join(text.split()[:most]).rstrip(",;:—-") + "."
+    words = text.split()[:most]
+    breaks = [i for i, w in enumerate(words[:-1], 1) if w.endswith((",", ";", ":", "—", "–")) or words[i] in ("—", "–")]
+    if breaks and breaks[-1] >= most // 2:
+        words = words[:breaks[-1]]
+    while len(words) > 1 and words[-1].lower().strip(",;:—–-") in _DANGLING:
+        words.pop()
+    return " ".join(words).rstrip(",;:—–- ") + "."
+
+
+# Stock nature-film words (the six reels of 2026-11-08..20 all leaned on them).
+_STOCK = r"\b(still(?:ness)?|quiet(?:ly)?|silen(?:t|ce)|serene|serenity|calm|fleeting|whisper(?:s|ed|ing)?|glint(?:s|ing)?)\b"
+
+
+def _stock_words(text):
+    import re
+
+    return {m.lower() for m in re.findall(_STOCK, text, flags=re.I)}
+
+
+def _opening(text, *subjects, size=2):
+    """The first `size` words of text, lowercase, with the subjects' names as
+    'X': "Common goldeneye here." and "Northern shoveler here." both open "x here"."""
+    import re
+
+    low = " " + re.sub(r"[^\w\s']", " ", (text or "").lower()) + " "
+    for subject in sorted((x for x in subjects if x), key=len, reverse=True):
+        name = re.sub(r"^(?:the|a|an)\s+", "", subject.lower().strip())
+        low = low.replace(f" {name} ", " x ")
+    words = [w for w in low.split() if w not in ("the", "a", "an")]
+    return " ".join(words[:size])
+
+
+def _opens_with(text, *subjects):
+    """Whether text starts with one of the subjects' names, after an article
+    ('The mallard floats...', 'Common goldeneye, ...')."""
+    import re
+
+    start = re.sub(r"^[\W_]*(?:(?:the|a|an|this|that|our|one)\s+)?", "", (text or "").lower())
+    for subject in subjects:
+        name = re.sub(r"^(?:the|a|an)\s+", "", (subject or "").lower().strip())
+        if name and start.startswith(name):
+            return True
+    return False
 
 
 def _drop_sentences_with(text, numbers):
@@ -980,12 +1047,32 @@ class DocumentaryStory:
                                           "maxItems": n}
         plan = _llm_json(writer, plan_prompt, {"type": "object", "properties": properties,
                                                   "required": list(properties)}, temperature, seed)
+        # A reel format's title, thumbnail text and closing line without stock words
+        # ("Five Quiet Moments", "Stillness in the reeds", "Follow the stillness").
+        lines = {k: str(plan.get(k, "")) for k in ("title", "hook", "outro")}
+        stock = set().union(*map(_stock_words, lines.values())) if jobs else set()
+        if stock:
+            print(f"[documentary] plan: stock words {', '.join(sorted(stock))}: rewriting title, hook and outro")
+            fix = (f"{plan_prompt} Your plan's title, hook and outro were: {json.dumps(lines, ensure_ascii=False)}. "
+                   f"Write those three again, each just as it was asked, without the words {', '.join(sorted(stock))} "
+                   "or others like them: something specific to these animals instead. "
+                   'Answer only with JSON: {"title": "...", "hook": "...", "outro": "..."}')
+            reply = _llm_json(writer, fix, {"type": "object", "properties": {k: {"type": "string"} for k in lines},
+                                            "required": list(lines)}, temperature, seed + 601)
+            for k, old in lines.items():
+                if not _stock_words(old):
+                    continue
+                new = str(reply.get(k, "")).strip()
+                if new and len(_stock_words(new)) < len(_stock_words(old)) and (k != "outro" or "follow" in new.lower()):
+                    plan[k] = new
+                else:
+                    print(f"[documentary] plan: kept {k} {old!r} (rewrite: {new!r})")
         beats = jobs or [str(b).strip() for b in plan.get("beats", [])]
         beats += [""] * (n - len(beats))
         # A shot list's first job is the hook: no opening line before it.
         opening = "" if jobs else str(plan.get("opening", "")).strip().strip('"')
         print(f"[documentary] opening: {opening!r}")
-        texts, named = [], set()
+        texts, named, openers = [], set(), []
         for index, (shot, beat) in enumerate(zip(shots, beats)):
             comfy.model_management.throw_exception_if_processing_interrupted()
             prompt = (
@@ -1037,6 +1124,49 @@ class DocumentaryStory:
             if len(text.split()) > most:
                 print(f"[documentary] moment {index + 1}: still {len(text.split())} words for {words}: trimmed")
                 text = _trim_words(text, most)
+            # A reel format: not "The <subject> <pose>, ..." moment after moment (2026-11-22).
+            if shot_list and not shot_list.get("name_first") and _opens_with(text, shot.get("name"),
+                                                                            shot.get("subject")):
+                print(f"[documentary] moment {index + 1}: opens with its subject: rewriting")
+                turn = (f"{prompt} Your first answer was: {json.dumps(text, ensure_ascii=False)}. It opens with "
+                        "the subject and what it does, like a caption. Write it again opening with the idea instead "
+                        "(what is at stake, why it does this, what it took to get the shot), naming the subject "
+                        "later in the sentence, in a construction no earlier moment used, "
+                        f"in {shot_list['words'][0]} to {words} words.")
+                reply = _llm_json(writer, turn, {"type": "object", "properties": {"narration": {"type": "string"}},
+                                                 "required": ["narration"]}, temperature, seed + index + 501)
+                again = str(reply.get("narration", "")).strip()
+                if again and not _opens_with(again, shot.get("name"), shot.get("subject")):
+                    text = _trim_words(again, words)
+            # Any mood: not the same opening as an earlier moment ("Common goldeneye here.",
+            # "Northern shoveler here." ... in every moment of an inner dialogue, 2026-11-22).
+            subjects = (shot.get("name"), shot.get("subject"))
+            earlier = [_opening(t, *subj) for t, subj in zip(texts, openers)]
+            if texts and _opening(text, *subjects) in earlier:
+                print(f"[documentary] moment {index + 1}: opens like an earlier one "
+                      f"({_opening(text, *subjects)!r}): rewriting")
+                vary = (f"{prompt} Your first answer was: {json.dumps(text, ensure_ascii=False)}. It opens the same "
+                        f"way as an earlier moment. Write it again with a different kind of opening and a new idea "
+                        f"(not the same joke or image as before), at most {words} words.")
+                reply = _llm_json(writer, vary, {"type": "object", "properties": {"narration": {"type": "string"}},
+                                                 "required": ["narration"]}, temperature, seed + index + 701)
+                again = str(reply.get("narration", "")).strip()
+                if again and _opening(again, *subjects) not in earlier:
+                    text = _trim_words(again, most)
+            openers.append(subjects)
+            # A reel format: no stock word the story has already used, nor two in one moment.
+            stock = _stock_words(text) if shot_list else set()
+            before = set().union(*map(_stock_words, texts)) if texts else set()
+            if stock and (before or len(stock) > 1):
+                print(f"[documentary] moment {index + 1}: stock words {', '.join(sorted(stock))}: rewriting")
+                fresh = (f"{prompt} Your first answer was: {json.dumps(text, ensure_ascii=False)}. Write it again "
+                         f"without the words {', '.join(sorted(stock | before))}: say something concrete instead, "
+                         f"in {shot_list['words'][0]} to {words} words.")
+                reply = _llm_json(writer, fresh, {"type": "object", "properties": {"narration": {"type": "string"}},
+                                                  "required": ["narration"]}, temperature, seed + index + 401)
+                again = str(reply.get("narration", "")).strip()
+                if again and len(_stock_words(again)) < len(stock):
+                    text = _trim_words(again, words)
             # True numbers: the species' facts, the photographer's note (a date, a
             # count) and, for LENS_MOODS, the camera settings.
             known_text = f"{shot.get('reference', '')} {shot.get('photographer_note', '')} {shot.get('camera', '')}"
@@ -1066,6 +1196,13 @@ class DocumentaryStory:
                                                   "required": ["narration"]}, temperature, seed + index + 301)
                 text = str(reply.get("narration", "")).strip() or text
                 if not any(w in text.lower() for w in ask):
+                    # Its own closing question (without the word) gives way to the ask line:
+                    # not two questions in a row ("Which bird was yours? Comment your favourite").
+                    import re
+
+                    sentences = re.split(r"(?<=[.!?…])\s+", text.strip())
+                    if len(sentences) > 1 and sentences[-1].endswith("?"):
+                        text = " ".join(sentences[:-1])
                     text = f"{text} {shot_list['ask_line'].replace('{n}', str(n))}"
             # Markdown emphasis (*poses*) would show in the subtitles.
             texts.append(text.replace("*", "").strip())
@@ -1078,18 +1215,19 @@ class DocumentaryStory:
                     "draft": draft, "final": texts[-1]})
             named.add(shot.get("name"))
         extra = {k: str(plan.get(k, "")).replace("*", "").strip().strip('"') for k in ("hook", "outro")}
-        if jobs and not 3 <= len(extra["hook"].split()) <= 4:
-            # The cover's text overlay: 3 to 4 words.
+        if jobs and (not 3 <= len(extra["hook"].split()) <= 4 or _stock_words(extra["hook"])):
+            # The cover's text overlay: 3 to 4 words, no stock words.
             for attempt in range(2):
                 reply = _llm_json(writer, (
                     f"A thumbnail text overlay for a narrated reel titled \"{plan.get('title', '')}\" in this tone: "
                     f"{style} The first idea was {json.dumps(extra['hook'], ensure_ascii=False)}, which has "
                     f"{len(extra['hook'].split())} words. Write a punchy one of 3 to 4 words (no quotes, no "
-                    'hashtags). Answer only with JSON: {"hook": "..."}'),
+                    "hashtags), specific to these animals, without the words still, stillness, quiet, silent, "
+                    'serene, calm, fleeting or whisper. Answer only with JSON: {"hook": "..."}'),
                     {"type": "object", "properties": {"hook": {"type": "string"}}, "required": ["hook"]},
                     temperature, seed + 401 + attempt)
                 hook = str(reply.get("hook", "")).strip().strip('"')
-                if 3 <= len(hook.split()) <= 4:
+                if 3 <= len(hook.split()) <= 4 and not _stock_words(hook):
                     extra["hook"] = hook
                     break
             else:
@@ -1394,8 +1532,84 @@ def _own_voice(audio, seconds=20.0):
 DEFAULT_PRONUNCIATIONS = "# word: how to say it\nNuthatch: nut hatch\n"
 
 
+_ONES = ("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen "
+         "seventeen eighteen nineteen").split()
+_TENS = "_ _ twenty thirty forty fifty sixty seventy eighty ninety".split()
+
+
+def _cardinal(n):
+    """9999 -> 'nine thousand nine hundred ninety-nine' (0 to 999999)."""
+    if n < 20:
+        return _ONES[n]
+    if n < 100:
+        return _TENS[n // 10] + (f"-{_ONES[n % 10]}" if n % 10 else "")
+    if n < 1000:
+        return f"{_ONES[n // 100]} hundred" + (f" {_cardinal(n % 100)}" if n % 100 else "")
+    return f"{_cardinal(n // 1000)} thousand" + (f" {_cardinal(n % 1000)}" if n % 1000 else "")
+
+
+def _ordinal(words):
+    """'twenty-five' -> 'twenty-fifth', 'sixteen hundred' -> 'sixteen hundredth'."""
+    head, sep, last = words.rpartition("-") if "-" in words.split()[-1] else words.rpartition(" ")
+    special = {"one": "first", "two": "second", "three": "third", "five": "fifth", "eight": "eighth",
+               "nine": "ninth", "twelve": "twelfth"}
+    last = special.get(last) or (last[:-1] + "ieth" if last.endswith("y") else last + "th")
+    return head + sep + last
+
+
+def _shutter(n):
+    """A shutter speed's denominator as photographers say it: 250 'two-fiftieth',
+    1600 'sixteen-hundredth', 2000 'two-thousandth', 1250 'twelve-fiftieth', 60 'sixtieth'."""
+    if n >= 1000 and n % 1000 == 0:
+        words = f"{_cardinal(n // 1000)} thousand"
+    elif n >= 1000 and n % 100 == 0:
+        words = f"{_cardinal(n // 100)} hundred"
+    elif n >= 100 and n % 100 == 0:
+        words = f"{_cardinal(n // 100)} hundred"
+    elif n >= 100:
+        words = f"{_cardinal(n // 100)} {_cardinal(n % 100)}"
+    else:
+        words = _cardinal(n)
+    if n in (100, 1000):  # "one thousandth", not "one one-thousandth"
+        words = words.split(" ", 1)[1]
+    return _ordinal(words)
+
+
+def _decimal(text):
+    whole, _, frac = text.partition(".")
+    return _cardinal(int(whole)) + (" point " + " ".join(_ONES[int(d)] for d in frac) if frac else "")
+
+
+def _speak_camera(text):
+    """Camera settings as a narrator says them (2026-11-22: the voices read
+    '1/1600 s' and '1/250th' oddly): '1/1600 s' -> 'one sixteen-hundredth of a
+    second', '600 mm' -> 'six hundred millimetres', 'f/6.3' -> 'f six point
+    three', 'ISO 1250' -> 'ISO one thousand two hundred fifty'. For the voice
+    only; the subtitles keep the short form."""
+    import re
+
+    def shutter(m):
+        n = int(m[1])
+        # A bare "1/5" (no unit, no "th") is a fraction, not a shutter speed.
+        if n < 30 and not (m[2] or m[3]):
+            return m[0]
+        small = {1: "one second", 2: "half a second", 3: "a third of a second", 4: "a quarter of a second"}
+        return small.get(n) or f"one {_shutter(n).replace(' ', '-')} of a second"
+
+    text = re.sub(r"\b1\s*/\s*(\d{1,5})(\s*(?:th|st|nd|rd)\b)?(\s*(?:of\s+a\s+)?"
+                  r"(?:seconds?|secs?|s)\b)?", shutter, text)
+    text = re.sub(r"\b(\d{1,5})\s*[-–]\s*(\d{1,5})\s*mm\b",
+                  lambda m: f"{_cardinal(int(m[1]))} to {_cardinal(int(m[2]))} millimetres", text)
+    text = re.sub(r"\b(\d{1,5}(?:\.\d+)?)\s*-?\s*mm\b",
+                  lambda m: _decimal(m[1]) + (" millimetre" if m[1] == "1" else " millimetres"), text)
+    text = re.sub(r"\bf\s*/\s*(\d{1,2}(?:\.\d)?)\b", lambda m: "f " + _decimal(m[1]), text, flags=re.I)
+    text = re.sub(r"\bISO\s*(\d{2,6})\b", lambda m: "ISO " + _cardinal(int(m[1])), text)
+    return text
+
+
 def _respeller(rules):
-    """A function: text -> text with each listed word respelled (whole words, any case)."""
+    """A function: text -> text with each listed word respelled (whole words,
+    any case), and camera settings in words (_speak_camera)."""
     import re
 
     pairs = []
@@ -1405,6 +1619,7 @@ def _respeller(rules):
             pairs.append((re.compile(rf"\b{re.escape(word.strip())}(e?s)?\b", re.I), said.strip()))
 
     def say(text):
+        text = _speak_camera(text)
         for pattern, said in pairs:
             text = pattern.sub(lambda m: said + (m.group(1) or ""), text)
         return text

@@ -251,34 +251,46 @@ def identify(images, device):
     return out
 
 
+def _norm(text):
+    """A name or text for matching: lowercase, hyphens, dashes and slashes as
+    spaces, no apostrophes, single spaces ("Red Vented Bulbul" =
+    "red-vented bulbul", "Cetti's" = "Cettis")."""
+    import re
+
+    text = re.sub(r"['\u2019`]", "", (text or "").lower())
+    return " ".join(re.sub(r"[-\u2010-\u2015/_]", " ", text).split())
+
+
 def _names():
-    """{lowercase English or scientific name: species}. A name two species
-    share goes to the commoner one."""
+    """{normalised English or scientific name (_norm): species}. A name two
+    species share goes to the commoner one."""
     if "names" not in _state:
         names = {}
         for s in sorted(species_list(), key=lambda s: s["records"]):
             for name in s["common"] + [s["scientific"]]:
-                names[name.lower()] = s
+                names[_norm(name)] = s
         _state["names"] = names
     return _state["names"]
 
 
 def facts(name):
     """The Wikipedia intro of a species, by its scientific or an English name
-    (exact, ignoring case), from the local list; "" if it isn't one."""
-    s = _names().get((name or "").strip().lower())
+    (exact, ignoring case, hyphens and apostrophes), from the local list; ""
+    if it isn't one."""
+    s = _names().get(_norm(name))
     return s.get("facts", "") if s else ""
 
 
 def named_in(text):
     """The species a text names (an English or scientific name, as a whole
-    phrase, ignoring case; the longest if several): (common, scientific) or
-    None. For the photographer's own note, which then beats the classifier."""
+    phrase, ignoring case, hyphens and apostrophes; the longest if several):
+    (common, scientific) or None. For the photographer's own note, which then
+    beats the classifier."""
     import re
 
-    low = (text or "").lower()
+    low = _norm(text)
     best, size = None, 0
     for name, s in _names().items():
-        if len(name) > size and name in low and re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", low):
+        if len(name) > size and name in low and re.search(rf"(?<![\w]){re.escape(name)}(?![\w])", low):
             best, size = (s["common"][0], s["scientific"]), len(name)
     return best
