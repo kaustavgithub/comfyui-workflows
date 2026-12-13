@@ -364,7 +364,7 @@ TARGETS = ["YouTube video", "Instagram reel"]
 REEL = "Instagram reel"
 REEL_SIZE = (1080, 1920)
 REEL_MAX = 90.0  # also what the story's word count aims at without max_seconds
-REEL_INTRO, REEL_OUTRO, REEL_PAUSES, REEL_FADE = 2.5, 3.0, (0.25, 0.45), 0.5
+REEL_INTRO, REEL_OUTRO, REEL_PAUSES, REEL_FADE = 2.5, 3.0, (0.25, 0.45), 0.8
 WORDS_PER_SECOND = 2.1  # how fast the narrators speak, measured
 # A reel's budget: Chatterbox spoke a reel at about 3.3 words a second
 # (2026-10-25); 2.1 left a 50 s reel at 35 s, in clipped sentences.
