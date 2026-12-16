@@ -441,16 +441,20 @@ class StoryReelPlan:
                 if source == "plan_override":
                     raise ValueError(f"plan_override: {e}")
                 print(f"[storyreel] the writer's plan is unusable ({e}): date order")
-        if plan is not None and source == "writer":
-            self._shorten(plan, writer_model.strip(), language, temperature, seed, problems)
-        if plan is not None:
-            planner.trim_lines(plan)
         if plan is None:
             source = "date order (the writer failed)"
             plan = planner.fallback(files, target_seconds, OUTRO_SECONDS, transitions, media.get("folder", ""))
         if auto:
             mood = plan.get("mood") if plan.get("mood") in moods else d.DEFAULT_MOOD
         plan["mood"] = mood
+        story_style = d.MOODS.get(mood, "")
+        if source == "writer" and narration and not plan.get("fallback"):
+            self._write_story(plan, files, writer_model.strip(), brief, general, language, story_style,
+                              temperature, seed, problems)
+        if source == "writer" and narration:
+            self._shorten(plan, writer_model.strip(), language, temperature, seed, problems)
+        if narration:
+            planner.trim_lines(plan)
         if not plan.get("outro"):
             plan["outro"] = d.DEFAULT_OUTRO
         if language.strip().lower() == "english" and "follow" not in plan["outro"].lower():
@@ -500,18 +504,43 @@ class StoryReelPlan:
 
 
     @staticmethod
+    def _write_story(plan, files, writer, brief, notes, language, style, temperature, seed, problems):
+        """Dedicated storytelling pass once clips/timings are fixed: writes a
+        calm, cohesive day-story across spaced spoken slots."""
+        spoken = planner.spoken_slots(plan["items"])
+        prompt = planner.story_prompt(plan, files, brief, notes, language, style)
+        try:
+            reply = D()._llm_json(writer, prompt, planner.story_schema(len(spoken)), temperature, seed + 33,
+                                  tries=2, max_tokens=2000)
+        except RuntimeError as e:
+            print(f"[storyreel] story pass failed ({e}): keeping plan lines")
+            return
+        lines = reply.get("lines") or []
+        if len(lines) != len(spoken):
+            return
+        for it in plan["items"]:
+            it["line"] = ""
+        for k, line in zip(spoken, lines):
+            plan["items"][k]["line"] = str(line or "").replace("*", "").strip()
+        if str(reply.get("title") or "").strip():
+            plan["title"] = str(reply["title"]).strip().strip('"')
+        if str(reply.get("hook") or "").strip():
+            plan["hook"] = str(reply["hook"]).strip().strip('"')
+
+    @staticmethod
     def _shorten(plan, writer, language, temperature, seed, problems):
         """One request to shorten every line too long to speak over its item (cutting
         them off mid-sentence reads badly)."""
         todo = planner.long_lines(plan)
         if not todo:
             return
-        ask = [{"line": plan["items"][k]["line"], "max_words": round(planner.line_budget(plan["items"][k]) * 1.2)}
+        ask = [{"line": plan["items"][k]["line"],
+                "max_words": round(max(3, int(planner._window_seconds(plan["items"], k) * planner.WORDS_PER_SECOND)) * 1.2)}
                for k in todo]
         prompt = (f"These narration lines for a short reel, in {language}, are too long for their shots. Rewrite each "
-                  "one in at most its max_words words, keeping its meaning and its best image, as a natural spoken "
-                  "sentence with its articles and verbs (not a headline like 'Bird enjoys meal'), in the same warm, "
-                  "first-person storytelling voice, still flowing on from the line before: "
+                  "one in at most its max_words words. Drop extra details rather than compressing grammar: write ONE "
+                  "complete, natural spoken sentence with every 'I', 'the', 'a', 'my', and verb intact, keeping any "
+                  "pause ('...' or '—') and the calm, first-person voice: "
                   f"{json.dumps(ask, ensure_ascii=False)}. "
                   'Answer only with JSON: {"lines": ["...", ...]} (the same number, in order).')
         schema = {"type": "object", "properties": {"lines": {"type": "array", "items": {"type": "string"},

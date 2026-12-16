@@ -99,6 +99,24 @@ class PlanTests(unittest.TestCase):
         # mistral-nemo: 12k tokens context, ~3.5 characters a token, room for the answer.
         self.assertLess(len(text) / 3.5, 8000)
 
+    def test_trim_keeps_mid_sentence_ellipsis(self):
+        line = "We waited... and then the fog lifted. Everything glowed after that."
+        trimmed = plan._trim_words(line, 10)
+        self.assertEqual(trimmed, "We waited... and then the fog lifted.")
+
+    def test_story_prompt_has_anti_description_context(self):
+        raw = {"title": "T", "hook": "H", "outro": "Follow", "items": [
+            {"file": "a.mp4", "segment": [0.5, 4.0], "seconds": 3.5, "role": "hook", "line": ""},
+            {"file": "c.jpg", "segment": [0, 0], "seconds": 3.0, "role": "ending", "line": ""},
+        ]}
+        p, _ = plan.validate(raw, self.files, 15, 3.5, TRANSITIONS, log=lambda *_: None)
+        sp = plan.story_prompt(p, self.files, brief="", notes="", style="calm")
+        self.assertIn("story of a day", sp.lower())
+        slots = plan.spoken_slots(p["items"])
+        self.assertGreaterEqual(len(slots), 2)
+        sch = plan.story_schema(len(slots))
+        self.assertEqual(sch["properties"]["lines"]["minItems"], len(slots))
+
 
 class AnalyzeTests(unittest.TestCase):
     @classmethod

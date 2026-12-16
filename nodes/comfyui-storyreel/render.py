@@ -269,40 +269,69 @@ def snap_to_beats(items, files, beat_times, fps, problems):
     return moved
 
 
-def place_lines(items, clips, rate, lead=0.25, gap=0.2):
+def _line_gap(prev_item, curr_item, default_gap):
+    """Pause after `prev_item`'s speech: tight on mid-sentence continuations,
+    wider on ellipsis turns or before the reel's peak / ending."""
+    if prev_item is None:
+        return default_gap
+    prev = (prev_item.get("line") or "").rstrip()
+    curr = (curr_item.get("line") or "").lstrip()
+    if prev.endswith(("...", "…", "—", "–")):
+        return 0.12 if curr[:1].islower() else 0.36
+    if curr_item.get("role") in ("peak", "ending"):
+        return max(default_gap, 0.30)
+    return default_gap
+
+
+def place_lines(items, clips, rate, lead=0.22, gap=0.22):
     """Start of each narration clip (seconds, None for no line): its item's
-    start + lead, but never before the last one has ended."""
-    starts, t, free = [], 0.0, 0.0
+    start + lead, paced from the previous line's ending so continuations flow
+    and turns breathe."""
+    starts, t, free, prev_item = [], 0.0, 0.0, None
     for it, clip in zip(items, clips):
         if clip is None:
             starts.append(None)
         else:
-            s = max(t + lead, free + gap)
+            step = _line_gap(prev_item, it, gap)
+            cont = (prev_item is not None
+                    and (prev_item.get("line") or "").rstrip().endswith(("...", "…", "—", "–"))
+                    and (it.get("line") or "").lstrip()[:1].islower())
+            item_lead = 0.14 if cont else lead
+            s = max(t + item_lead, free + step) if prev_item is not None else t + item_lead
             starts.append(s)
             free = s + len(clip) / rate
+            prev_item = it
         t += it["seconds"]
     return starts, free
 
 
 def fit_to_lines(items, clips, files, rate, problems):
-    """An item shorter than its line grows: a photo up to 7 s, a clip within the clip."""
-    for it, clip in zip(items, clips):
+    """An item shorter than its line (plus any silent shots right after it)
+    grows: a photo up to 7 s, a clip within the clip."""
+    for k, (it, clip) in enumerate(zip(items, clips)):
         if clip is None:
             continue
-        need = len(clip) / rate + 0.45
-        if it["seconds"] >= need:
+        room = it["seconds"]
+        j = k + 1
+        while j < len(items) and clips[j] is None:
+            room += items[j]["seconds"]
+            j += 1
+        need = len(clip) / rate + 0.35
+        if room >= need:
             continue
+        short = need - room
+        before = it["seconds"]
         if it["kind"] == "photo":
-            it["seconds"] = round(min(need, 7.0), 3)
+            it["seconds"] = round(min(before + short, 7.0), 3)
         else:
             s, e = it["segment"]
             dur = files[it["file"]].get("duration", 0)
-            e2 = min(dur, s + need)
+            e2 = min(dur, e + short)
             if e2 > e:
                 it["segment"] = [s, round(e2, 3)]
                 it["seconds"] = round(e2 - s, 3)
-        if it["seconds"] < need - 0.05:
-            problems.append(f"{it['file']}: its line runs {need - it['seconds']:.1f} s into the next shot")
+        if room + (it["seconds"] - before) < need - 0.05:
+            problems.append(f"{it['file']}: its line runs {need - room - (it['seconds'] - before):.1f} s into the next spoken shot")
 
 
 def mix(length, voice, voice_rate, speech_spans, clip_sound, loud_spans, music, music_rate, music_volume,

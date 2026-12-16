@@ -433,8 +433,8 @@ VOICE_PRESETS = {
     "species spotlight": {"voice": "af_bella", "intensity": 0.7, "cfg": 0.45, "stretch": 1.0, "semitones": 0, "kokoro_speed": 1.05},
 }
 AUTO_VOICE = "auto (from mood)"
-# Your own voice (my_voice): at most this much expression, at least this cfg.
-MY_VOICE_INTENSITY, MY_VOICE_CFG = 0.4, 0.6
+# Your own voice (my_voice): calm, grounded expression and delivery.
+MY_VOICE_INTENSITY, MY_VOICE_CFG = 0.36, 0.50
 
 # After the Prompts node's "photo_analysis" text (prompts.py): the background, the note and the answer format.
 LOOK_TAIL = (
@@ -1372,7 +1372,7 @@ class NarrateStoryboard:
             if intensity <= 0:
                 preset["intensity"] = min(preset["intensity"], MY_VOICE_INTENSITY)
             preset["cfg"] = max(preset["cfg"], MY_VOICE_CFG)
-            preset["stretch"] = 1.0
+            preset["stretch"] = max(0.93, min(preset["stretch"], 1.0))
             engine = "chatterbox"
         if engine == "kokoro":
             clips, timings = _kokoro_clips([say(t) for t in texts], preset["voice"], preset["kokoro_speed"] * speed,
@@ -1400,6 +1400,13 @@ def _video_seconds(photo_seconds, closing_seconds, n):
     return VIDEO_INTRO + photo_seconds + n * sum(VIDEO_PAUSES) + closing
 
 
+def _story_reel_seconds(photo_seconds, closing_seconds, n):
+    """How long a story reel's narration + follow card needs (StoryReelRender
+    lays lines over the shots with ~0.2 s gaps, without Documentary's intro/pauses)."""
+    closing = max(3.0, closing_seconds + 1.1) if closing_seconds else 3.0
+    return photo_seconds + max(n - 1, 0) * 0.2 + closing
+
+
 def _tempo(clip, rate):
     """The clip `rate` times faster (< 1: slower) at the same pitch, with
     ffmpeg's atempo: it keeps a voice natural, where librosa's phase vocoder
@@ -1415,6 +1422,37 @@ def _tempo(clip, rate):
     return np.frombuffer(proc.stdout, dtype=np.float32).copy()
 
 
+def _polish_voice(clip, rate, tempo_rate=1.0):
+    """Clean rumble, add subtle vocal warmth and gentle compression, normalize
+    active speech loudness across clips (so one plosive doesn't quiet a line)."""
+    if len(clip) == 0:
+        return clip
+    filters = [
+        "highpass=f=80",
+        "equalizer=f=180:t=q:w=1.0:g=1.5",
+        "equalizer=f=3500:t=q:w=1.2:g=-1.5",
+        "acompressor=threshold=-20dB:ratio=2.2:attack=15:release=120:makeup=1",
+    ]
+    if abs(tempo_rate - 1.0) >= 1e-3:
+        filters.append(f"atempo={tempo_rate:.4f}")
+    proc = subprocess.run(
+        ["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "f32le", "-ar", str(rate), "-ac", "1",
+         "-i", "pipe:0", "-filter:a", ",".join(filters), "-f", "f32le", "pipe:1"],
+        input=np.ascontiguousarray(clip, dtype=np.float32).tobytes(), capture_output=True)
+    if proc.returncode:
+        raise RuntimeError(f"ffmpeg voice polish failed: {proc.stderr.decode(errors='replace')[-500:]}")
+    out = np.frombuffer(proc.stdout, dtype=np.float32).copy()
+    if len(out) == 0:
+        return clip
+    peak = float(np.abs(out).max()) or 1.0
+    active = out[np.abs(out) > max(0.015, peak * 0.08)]
+    rms = float(np.sqrt(np.mean(active ** 2))) if len(active) else float(np.sqrt(np.mean(out ** 2)))
+    if rms > 1e-5:
+        gain = min(0.16 / rms, 0.90 / peak)
+        out *= gain
+    return np.clip(out, -0.95, 0.95).astype(np.float32)
+
+
 def _fit_length(storyboard, clips, timings, n, most=1.25):
     """Speed the narration up (at most `most` times) when the video would run
     over its limit; the writer was asked for fewer words, but can overrun."""
@@ -1422,7 +1460,13 @@ def _fit_length(storyboard, clips, timings, n, most=1.25):
     limit = _limit(storyboard) - 0.5
     photos = sum(len(c) for c in clips[:n]) / KOKORO_RATE
     closing = len(clips[n]) / KOKORO_RATE if len(clips) > n else 0.0
-    excess = (_reel_seconds if reel else _video_seconds)(photos, closing, n) - limit
+    if storyboard.get("story_reel"):
+        used = _story_reel_seconds(photos, closing, n)
+    elif reel:
+        used = _reel_seconds(photos, closing, n)
+    else:
+        used = _video_seconds(photos, closing, n)
+    excess = used - limit
     if excess <= 0 or most <= 1.0:
         return clips, timings
     speech = photos + closing
@@ -1512,7 +1556,7 @@ def _reference_clip(voice, device):
 
 def _own_voice(audio, seconds=20.0):
     """A voice recording (ComfyUI AUDIO) as a mono WAV for Chatterbox: at most
-    `seconds` long, silence at the ends trimmed, level normalised."""
+    `seconds` long, low-end rumble cleaned, silence trimmed, RMS normalised."""
     import librosa
 
     rate = int(audio["sample_rate"])
@@ -1521,7 +1565,17 @@ def _own_voice(audio, seconds=20.0):
     if len(wav) < rate * 5:
         raise ValueError(f"my_voice is {len(wav) / rate:.1f} s long; record 10-20 s of speech")
     wav = wav[:int(rate * seconds)]
-    wav = wav / (float(np.abs(wav).max()) or 1.0) * 0.9
+    proc = subprocess.run(
+        ["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "f32le", "-ar", str(rate), "-ac", "1",
+         "-i", "pipe:0", "-filter:a", "highpass=f=80", "-f", "f32le", "pipe:1"],
+        input=np.ascontiguousarray(wav, dtype=np.float32).tobytes(), capture_output=True)
+    if proc.returncode == 0 and len(proc.stdout) >= 4:
+        wav = np.frombuffer(proc.stdout, dtype=np.float32).copy()
+    peak = float(np.abs(wav).max()) or 1.0
+    active = wav[np.abs(wav) > max(0.01, peak * 0.08)]
+    rms = float(np.sqrt(np.mean(active ** 2))) if len(active) else float(np.sqrt(np.mean(wav ** 2)))
+    gain = min(0.11 / max(rms, 1e-5), 0.90 / peak)
+    wav = np.clip(wav * gain, -0.95, 0.95)
     path = os.path.join(folder_paths.get_temp_directory(), "documentary_my_voice.wav")
     os.makedirs(os.path.dirname(path), exist_ok=True)
     _write_wav(path, wav, rate)
@@ -1628,11 +1682,13 @@ def _respeller(rules):
 
 def _sentences(text, limit=300):
     """Chunks of whole sentences up to ~limit characters: Chatterbox stops after
-    about 40 s of speech per call."""
+    about 40 s of speech per call, and mid-ellipsis breaks ('... and') stay
+    inside one chunk."""
     import re
 
     chunks, current = [], ""
-    for sentence in re.split(r"(?<=[.!?…])\s+", text.strip()):
+    parts = re.split(r"(?<!\.\.)(?<=[.!?])\s+|(?<=…)\s+(?![a-z,])|(?<=\.\.\.)\s+(?![a-z,])", text.strip())
+    for sentence in parts:
         if current and len(current) + len(sentence) + 1 > limit:
             chunks.append(current)
             current = sentence
@@ -1643,10 +1699,31 @@ def _sentences(text, limit=300):
     return chunks
 
 
+def _clean_tts_chunk(wav, sr):
+    """Trim Chatterbox's variable leading/trailing silence (keeping 30 ms room
+    padding so attacks and endings stay intact) and apply 12 ms edge fades."""
+    import librosa
+
+    if len(wav) == 0:
+        return wav
+    wav = wav - float(np.mean(wav))
+    _, (start, end) = librosa.effects.trim(wav, top_db=40, frame_length=512, hop_length=128)
+    if end > start:
+        pad = int(0.03 * sr)
+        wav = wav[max(0, start - pad):min(len(wav), end + pad)].copy()
+    fade = min(int(0.012 * sr), len(wav) // 4)
+    if fade > 1:
+        ramp = np.linspace(0.0, 1.0, fade, dtype=np.float32)
+        wav[:fade] *= ramp
+        wav[-fade:] *= ramp[::-1]
+    return wav.astype(np.float32)
+
+
 def _chatterbox_clips(texts, preset, speed, device, say=None, pause=0.0):
-    """One clip per text. Each sentence is spoken on its own (a long chunk made
-    Chatterbox rush, run sentences together or repeat words), with `pause`
-    seconds of silence between; `say` respells words for the voice only."""
+    """One clip per text. Short adjacent sentences (up to ~110 chars) stay
+    together for natural phrasing while longer runs split at sentence boundaries
+    with `pause` (longer on trailing ellipses); `say` respells words for the
+    voice only."""
     import librosa
 
     say = say or (lambda t: t)
@@ -1654,25 +1731,26 @@ def _chatterbox_clips(texts, preset, speed, device, say=None, pause=0.0):
     try:
         reference = preset.get("reference") or _reference_clip(preset["voice"], device)
         stretch = preset["stretch"] * speed
-        gap = np.zeros(int(model.sr * pause), dtype=np.float32)
         clips, timings = [], []
         for text in texts:
-            parts, chunks = [], _sentences(text, limit=1)
+            parts, chunks = [], _sentences(text, limit=110)
             for k, chunk in enumerate(chunks):
                 comfy.model_management.throw_exception_if_processing_interrupted()
                 wav = model.generate(say(chunk), audio_prompt_path=reference, exaggeration=preset["intensity"],
                                      cfg_weight=preset["cfg"]).squeeze(0).cpu().numpy().astype(np.float32)
-                parts.append(np.concatenate([wav, gap]) if k < len(chunks) - 1 and len(gap) else wav)
+                wav = _clean_tts_chunk(wav, model.sr)
+                gap_s = (max(pause, 0.35) if chunk.rstrip().endswith(("...", "…")) else pause) if k < len(chunks) - 1 else 0.0
+                gap = np.zeros(int(model.sr * gap_s), dtype=np.float32) if gap_s > 0 else np.zeros(0, dtype=np.float32)
+                parts.append(np.concatenate([wav, gap]) if len(gap) else wav)
             clip = np.concatenate(parts)
             raw = len(clip)
             if model.sr != KOKORO_RATE:
                 clip = librosa.resample(clip, orig_sr=model.sr, target_sr=KOKORO_RATE)
             if preset["semitones"]:
                 clip = librosa.effects.pitch_shift(clip, sr=KOKORO_RATE, n_steps=preset["semitones"])
-            clip = _tempo(clip, stretch)
-            peak = float(np.abs(clip).max()) or 1.0
-            clips.append((clip / peak * 0.9).astype(np.float32))
-            # Resampling and stretching keep the parts' proportions.
+            clip = _polish_voice(clip, KOKORO_RATE, tempo_rate=stretch)
+            clips.append(clip)
+            # Resampling and polishing keep the parts' proportions.
             scale, spans, pos = len(clip) / raw, [], 0
             for chunk, part in zip(chunks, parts):
                 spans.append((chunk, round(pos * scale), round((pos + len(part)) * scale)))
@@ -2552,7 +2630,7 @@ def _subtitle_cues(text, start, end, font, max_width, max_lines=2):
     import re
 
     pieces = []
-    for sentence in re.split(r"(?<=[.!?…])\s+", text.strip()):
+    for sentence in re.split(r"(?<!\.\.)(?<=[.!?])\s+|(?<=…)\s+(?![a-z,])|(?<=\.\.\.)\s+(?![a-z,])", text.strip()):
         lines = _balanced(sentence, font, max_width)
         # Split long sentences into balanced pieces, not 2 + 1 lines.
         count = math.ceil(len(lines) / max_lines)

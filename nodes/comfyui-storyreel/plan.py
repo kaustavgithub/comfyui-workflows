@@ -22,16 +22,15 @@ def _round(x):
 
 
 # How the narration sounds (2026-11-22, the user: "make it a story, not describing the scene; a warm,
-# human style with emotions"). The mood only colours it.
+# human style with emotions"; 2026-12-16: "story of a day and the mood in calm tone").
 STORY_VOICE = (
-    "The lines are ONE story told by the person who filmed it, in the first person ('I', 'we'), warm, "
-    "conversational and human, like telling a friend about a day that mattered: feelings, small surprises, what "
-    "it was like to be there, why it stayed with them. Each line picks up where the last one ended (so, then, "
-    "and that's when, by the time...), so the lines together read as one story with a beginning, a turn and an "
-    "ending; the last line lands the feeling. The viewer already sees the pictures: never describe what is on "
-    "screen ('a bird perches on a wire', 'the drone flies over', 'here we see'); say what the pictures can't "
-    "show: what happened just before, what it felt like, what it meant. Plain spoken words, short sentences, "
-    "real emotion (wonder, joy, nerves, quiet, a laugh), no poetic cliches or stock phrases. "
+    "The lines tell ONE quiet, human story of a day in the first person ('I', 'we') — NOT a description of the "
+    "video. Speak in a calm, unhurried, reflective tone, like talking softly to a close friend later that evening: "
+    "what kind of day or week it had been, why you stepped out, what was on your mind, what shifted, and what you "
+    "carried home. Write for the ear in complete natural sentences with contractions ('I'd', 'wasn't', 'didn't'), "
+    "varied rhythm, and gentle pauses ('...' or '—'). Each spoken line continues the thought from the one before "
+    "(so, then, until...). Never describe scenery, light, leaves, paths, water, or camera motion; let the video "
+    "play quietly behind your thoughts. Plain everyday words only — no dramatic poetry or exclamation marks. "
 )
 
 
@@ -109,12 +108,109 @@ def prompt(files, target, style, brief, open_with="", must_include=(), notes="",
         text += f"The mood, as a colour on that personal voice (still the same person telling it): {style} "
     if moods:
         text += (f"Also choose the mood that fits best (it sets the music and the look), one of: "
-                 f"{json.dumps(moods)}. ")
+                 f"{json.dumps(moods)}. Unless the material is clearly high-energy or comedic, choose a calm, "
+                 "grounded, reflective mood (such as 'nostalgic memoir', 'travel field notes', or 'behind the lens') "
+                 "rather than 'poetic' or dramatic ones. ")
     text += ('Answer only with JSON: {"title": "...", "hook": "...", ' + ('"mood": "...", ' if moods else "")
              + '"items": [{"file": "...", "segment": [start, end], "seconds": 3.0, "role": "hook", '
              '"camera_move": "none", "transition": "cut", "line": "..."}], "dropped": [{"file": "...", '
              '"why": "..."}], "outro": "..."}')
     return text
+
+
+def spoken_slots(items):
+    """Indexes of items that carry narration, leaving short breathing shots
+    silent so every spoken line has room for a full, calm sentence."""
+    n = len(items)
+    if n <= 2:
+        return list(range(n))
+    spoken = [0]
+    since = items[0]["seconds"]
+    for k in range(1, n - 1):
+        rem = sum(it["seconds"] for it in items[k:])
+        need_peak = items[k]["role"] == "peak" and since >= 3.5 and rem >= 5.5
+        if (need_peak or since >= 5.2) and rem >= 4.0:
+            spoken.append(k)
+            since = items[k]["seconds"]
+        else:
+            since += items[k]["seconds"]
+    spoken.append(n - 1)
+    return spoken
+
+
+def story_prompt(plan, files, brief="", notes="", language="English", style=""):
+    """Second-pass prompt: now that clips/timings are locked, write a cohesive,
+    calm first-person story of a day across the `spoken_slots` beats."""
+    by_name = {f["name"]: f for f in files}
+    items = plan["items"]
+    n = len(items)
+    spoken = spoken_slots(items)
+    spoken_set = set(spoken)
+    beats = []
+    for pos, k in enumerate(spoken):
+        it = items[k]
+        f = by_name[it["file"]]
+        a = f.get("analysis") or {}
+        cap = a.get("caption") or {}
+        if it["kind"] == "clip":
+            for c in a.get("candidates", []):
+                if _overlap(c["span"], it["segment"]) > 0:
+                    cap = c.get("caption") or cap
+                    break
+        span_s = it["seconds"]
+        j = k + 1
+        while j < n and j not in spoken_set:
+            span_s += items[j]["seconds"]
+            j += 1
+        subj = str(cap.get("subject") or "").lower()
+        setting = str(cap.get("setting") or "").lower()
+        b = {
+            "beat": pos + 1,
+            "role": it["role"],
+            "max_words": max(8, min(16, int(span_s * WORDS_PER_SECOND * 0.82))),
+        }
+        place = [w for w in ("forest", "woods", "lake", "coast", "beach", "mountain", "city", "street", "home")
+                 if w in setting or w in subj]
+        if place:
+            b["where"] = place[0]
+        if "dog" in subj:
+            b["with"] = "my dog"
+        if f.get("note"):
+            b["person_note"] = f["note"]
+        beats.append(b)
+    return (
+        f"You are writing the voiceover in {language} for a calm, personal reel about someone's day ({len(beats)} "
+        "spoken beats, with quiet visual pauses between them). "
+        + (f"What the person shared about it (treat as true): {brief.strip()} " if brief.strip() else "")
+        + (f"Notes from the person (treat as true): {notes.strip()} " if notes.strip() else "")
+        + (f"Mood colour (keep the voice calm, grounded and unhurried): {style} " if style else "")
+        + STORY_VOICE
+        + "Rules: "
+        "1. Write ONE continuous calm story of a day across the beats (how the day had been weighing on you -> "
+        "stepping out -> a small quiet shift -> what you carried home). "
+        "2. Write 1 natural, complete spoken sentence per beat (strictly <= its 'max_words' words), keeping all "
+        "articles and verbs ('I', 'the', 'a', 'my', 'for'). "
+        "3. Vary how every beat starts — NEVER start two beats with 'I ...' (mix in 'It had been...', "
+        "'Somewhere along...', 'Halfway through...', 'And by the end...'). "
+        "4. Stay lightly grounded in 'where'/'with'/'person_note' if given, without describing scenery or inventing "
+        "unrelated places (like a park, pond, or sunrise) that aren't there. "
+        "5. Also write a plain 2-4 word 'title' and a quiet 3-5 word 'hook' (a human thought, not scenery). "
+        f"Beats: {json.dumps(beats, ensure_ascii=False, separators=(',', ':'))}. "
+        'Answer only with JSON: {"title": "...", "hook": "...", "lines": ["...", ...]} '
+        f"(exactly {len(beats)} strings in 'lines')."
+    )
+
+
+def story_schema(n):
+    return {
+        "type": "object",
+        "properties": {
+            "title": {"type": "string"},
+            "hook": {"type": "string"},
+            "lines": {"type": "array", "items": {"type": "string"}, "minItems": n, "maxItems": n},
+        },
+        "required": ["title", "hook", "lines"],
+    }
 
 
 def schema(files, transitions, moods=None):
@@ -158,11 +254,14 @@ DANGLING = {"a", "an", "the", "and", "or", "but", "so", "yet", "of", "in", "on",
             "who", "like", "through", "across", "between", "toward", "towards", "i", "we", "you", "it"}
 
 
+SENTENCE_SPLIT = re.compile(r"(?<!\.\.)(?<=[.!?])\s+|(?<=…)\s+(?![a-z,])|(?<=\.\.\.)\s+(?![a-z,])")
+
+
 def _trim_words(text, most):
     """Whole sentences up to `most` words. A first sentence longer alone is cut
     at its last clause break (comma, dash, semicolon) within the limit, else at
     the limit; never on a dangling word ('and', 'the', 'on')."""
-    sentences = re.split(r"(?<=[.!?…])\s+", text.strip())
+    sentences = SENTENCE_SPLIT.split(text.strip())
     kept, count = [], 0
     for s in sentences:
         n = len(s.split())
@@ -181,20 +280,34 @@ def _trim_words(text, most):
     return " ".join(words).rstrip(",;:—–- ") + "." if words else ""
 
 
-def line_budget(item):
-    return max(3, int(item["seconds"] * WORDS_PER_SECOND))
+def line_budget(item, extra_seconds=0.0):
+    return max(3, int((item["seconds"] + extra_seconds) * WORDS_PER_SECOND))
+
+
+def _window_seconds(items, k):
+    """Seconds available to item `k`'s line, including any silent shots right after it."""
+    s = items[k]["seconds"]
+    j = k + 1
+    while j < len(items) and not items[j]["line"]:
+        s += items[j]["seconds"]
+        j += 1
+    return s
 
 
 def long_lines(plan, slack=1.3):
-    """Indexes of items whose line is too long to speak over the item (a little
-    over is fine: a line running into the next shot sounds natural)."""
-    return [k for k, it in enumerate(plan["items"]) if it["line"] and len(it["line"].split()) > line_budget(it) * slack]
+    """Indexes of items whose line is too long to speak over the item and any
+    silent breathing shots right after it."""
+    items = plan["items"]
+    return [k for k, it in enumerate(items)
+            if it["line"] and len(it["line"].split()) > max(3, int(_window_seconds(items, k) * WORDS_PER_SECOND)) * slack]
 
 
 def trim_lines(plan, slack=1.5):
-    for it in plan["items"]:
-        if it["line"] and len(it["line"].split()) > line_budget(it) * slack:
-            it["line"] = _trim_words(it["line"], round(line_budget(it) * 1.2))
+    items = plan["items"]
+    for k, it in enumerate(items):
+        budget = max(3, int(_window_seconds(items, k) * WORDS_PER_SECOND))
+        if it["line"] and len(it["line"].split()) > budget * slack:
+            it["line"] = _trim_words(it["line"], round(budget * 1.2))
 
 
 def validate(raw, files, target, outro_seconds, transitions, open_with="", must_include=(), narration=True,
