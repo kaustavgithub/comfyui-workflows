@@ -271,19 +271,21 @@ def snap_to_beats(items, files, beat_times, fps, problems):
 
 def _line_gap(prev_item, curr_item, default_gap):
     """Pause after `prev_item`'s speech: tight on mid-sentence continuations,
-    wider on ellipsis turns or before the reel's peak / ending."""
+    wider on ellipsis turns or before the reel's peak / ending so wildlife moments breathe."""
     if prev_item is None:
         return default_gap
     prev = (prev_item.get("line") or "").rstrip()
     curr = (curr_item.get("line") or "").lstrip()
     if prev.endswith(("...", "…", "—", "–")):
-        return 0.12 if curr[:1].islower() else 0.36
-    if curr_item.get("role") in ("peak", "ending"):
-        return max(default_gap, 0.30)
+        return 0.14 if curr[:1].islower() else 0.52
+    if curr_item.get("role") == "ending":
+        return max(default_gap, 0.65)
+    if curr_item.get("role") == "peak":
+        return max(default_gap, 0.55)
     return default_gap
 
 
-def place_lines(items, clips, rate, lead=0.22, gap=0.22):
+def place_lines(items, clips, rate, lead=0.30, gap=0.32):
     """Start of each narration clip (seconds, None for no line): its item's
     start + lead, paced from the previous line's ending so continuations flow
     and turns breathe."""
@@ -322,7 +324,7 @@ def fit_to_lines(items, clips, files, rate, problems):
         short = need - room
         before = it["seconds"]
         if it["kind"] == "photo":
-            it["seconds"] = round(min(before + short, 7.0), 3)
+            it["seconds"] = round(min(before + short, 10.0), 3)
         else:
             s, e = it["segment"]
             dur = files[it["file"]].get("duration", 0)

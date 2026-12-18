@@ -142,7 +142,7 @@ CAPTION_SCHEMA = {"type": "object", "properties": {
     "mood": {"type": "string"}, "appeal": {"type": "integer", "minimum": 1, "maximum": 10}},
     "required": ["subject", "action", "setting", "shot", "mood", "appeal"]}
 # Captions are cached per model and this version (bump it when the caption prompt or schema changes).
-CAPTION_VERSION = 3
+CAPTION_VERSION = 4
 GROUND_SIDE = 640
 
 
@@ -157,12 +157,14 @@ def _b64(img, side):
 def _caption_prompt(kind, seconds=0.0, frames=1):
     what = ("one photo" if kind == "photo" else
             f"{frames} frames, in order, from a {seconds:.1f}-second part of a video clip")
-    return (f"You see {what} from a person's own camera roll, to be used in a short story reel. Describe it "
-            "plainly and concretely, as an observer. subject: who or what is in it (people by what they look "
-            "like, such as 'a girl in a yellow raincoat'; never guess a name); action: what happens"
-            + (" during the clip (what changes between the frames)" if kind == "clip" else "")
-            + "; setting: where; shot: wide, medium, close-up or detail; mood: the feeling, in a few words; "
-            "appeal: 1 to 10, how striking it is as a picture (light, the moment, composition, sharpness). "
+    return (f"You see {what} from a wildlife and nature photographer's camera roll, to be used in a short story reel. "
+            "Describe it plainly and vividly as an observant field naturalist. subject: who or what is in it "
+            "(bird/animal type, plumage/markings, or person's appearance—never guess an uncertain species); "
+            "action: posture, eye contact, movement, or behavior"
+            + (" during the clip (what shifts between frames)" if kind == "clip" else "")
+            + "; setting: habitat, light, and atmosphere; shot: wide, medium, close-up or detail; "
+            "mood: the emotional feeling in a few words; appeal: 1 to 10, how striking it is as a picture "
+            "(light, the moment, composition, sharpness). "
             'Answer only with JSON: {"subject": "...", "action": "...", "setting": "...", "shot": "...", '
             '"mood": "...", "appeal": 5}')
 
@@ -366,12 +368,12 @@ class StoryReelPlan:
             moods = []
         return {"required": {
             "media": (MEDIA, {"tooltip": "From Story Reel Analyze"}),
-            "writer_model": ("STRING", {"default": "mistral-nemo:12b",
-                                        "tooltip": "Orders the story and writes the lines. mistral-nemo:12b runs on "
-                                                   "GPU 1 (fast, 12k context); qwen3.8:27b plans better, slower"}),
+            "writer_model": ("STRING", {"default": "qwen3.8-think",
+                                        "tooltip": "Orders the story and writes the lines. qwen3.8-think (27B thinking) "
+                                                   "plans & writes the best human stories; mistral-nemo:12b is faster on GPU 1"}),
             "mood": ([AUTO_MOOD] + moods, {"default": AUTO_MOOD,
                                            "tooltip": "The tone of the lines, the voice, the music and the look"}),
-            "target_seconds": ("FLOAT", {"default": 60.0, "min": 15.0, "max": 90.0, "step": 5.0,
+            "target_seconds": ("FLOAT", {"default": 75.0, "min": 15.0, "max": 120.0, "step": 5.0,
                                          "tooltip": "The reel's length, follow card included (kept within 10 %)"}),
             "narration": ("BOOLEAN", {"default": True, "label_on": "write lines", "label_off": "no lines",
                                       "tooltip": "Lines for the narrator. Off: also set Render's narration off"}),
@@ -390,6 +392,12 @@ class StoryReelPlan:
             "plan_override": ("STRING", {"multiline": True, "default": "",
                                          "placeholder": "Optional: a plan (the 'plan' output's JSON, edited: "
                                                         "reorder, drop or change items). Skips the writer"}),
+        }, "optional": {
+            "narration_style": (planner.NARRATION_STYLES, {
+                "default": planner.NARRATION_STYLES[0],
+                "tooltip": "wildlife & nature: observational storytelling with natural pauses & per-beat vocal emphasis; "
+                           "quiet day: the classic reflective day-story",
+            }),
         }}
 
     RETURN_TYPES = (STORYBOARD, "STRING", "STRING")
@@ -398,7 +406,7 @@ class StoryReelPlan:
     CATEGORY = "story reel"
 
     def run(self, media, writer_model, mood, target_seconds, narration, language, temperature, seed, brief, notes,
-            open_with, must_include, plan_override):
+            open_with, must_include, plan_override, narration_style=planner.NARRATION_STYLES[0]):
         d = D()
         files = copy.deepcopy(media["files"])
         if not all("analysis" in f for f in files):
@@ -423,12 +431,17 @@ class StoryReelPlan:
                 raise ValueError(f"plan_override is not valid JSON: {e}")
             source = "plan_override"
         else:
+            # Structural clip/segment/duration knapsack scheduling causes -think models to
+            # loop on arithmetic, while Pass 2 (_write_story) uses writer_model directly
+            # to author all spoken narration, title, and hook.
+            writer = writer_model.strip()
+            plan_model = f"{writer[:-6]}-fast" if writer.lower().endswith("-think") else writer
             text = planner.prompt(files, target_seconds, style, brief, opener, must, general, language, narration,
                                   moods if auto else None)
-            print(f"[storyreel] plan prompt: {len(text)} characters for {len(files)} files")
+            print(f"[storyreel] plan prompt ({plan_model}; narration writer {writer}): {len(text)} characters for {len(files)} files")
             try:
-                raw = d._llm_json(writer_model.strip(), text, planner.schema(files, transitions, moods if auto else None),
-                                  temperature, seed, tries=2, max_tokens=4000)
+                raw = d._llm_json(plan_model, text, planner.schema(files, transitions, moods if auto else None),
+                                  temperature, seed, tries=2, max_tokens=6000)
             except RuntimeError as e:
                 print(f"[storyreel] the writer failed ({str(e)[:300]}): date order")
                 raw = None
@@ -450,7 +463,7 @@ class StoryReelPlan:
         story_style = d.MOODS.get(mood, "")
         if source == "writer" and narration and not plan.get("fallback"):
             self._write_story(plan, files, writer_model.strip(), brief, general, language, story_style,
-                              temperature, seed, problems)
+                              temperature, seed, problems, narration_style=narration_style)
         if source == "writer" and narration:
             self._shorten(plan, writer_model.strip(), language, temperature, seed, problems)
         if narration:
@@ -474,11 +487,14 @@ class StoryReelPlan:
         stand_in = np.zeros(int(max(length + 1.0 - 7.2, 1.0) * rate), np.float32)
         subjects = [str((by_name[i["file"]]["analysis"].get("caption") or {}).get("subject", "")) for i in
                     plan["items"] if i["kind"] == "photo"]
+        expressive = narration_style != planner.NARRATION_STYLES[1]
         storyboard = {
             "images": images, "texts": texts, "title": plan["title"], "hook": plan.get("hook") or plan["title"],
             "outro": plan["outro"], "mood": mood, "custom_style": "", "brief": brief.strip(),
             "subjects": [s for s in subjects if s], "language": language, "target": d.REEL,
-            "max_seconds": float(target_seconds) * 1.1, "details": [""] * len(images),
+            "max_seconds": float(target_seconds) * 1.1, "no_speedup": expressive,
+            "beat_tones": planner.beat_tones_for_plan(plan) if expressive else None,
+            "details": [""] * len(images),
             "motions": [i["camera_move"] for i in plan["items"]], "cover": 1, "prompts": d.DEFAULT_PROMPTS,
             "seed": seed, "audio": [stand_in], "sample_rate": rate, "outro_audio": None,
             "story_reel": {"plan": plan, "files": {n: by_name[n] for n in used}, "line_items": line_items,
@@ -504,14 +520,15 @@ class StoryReelPlan:
 
 
     @staticmethod
-    def _write_story(plan, files, writer, brief, notes, language, style, temperature, seed, problems):
+    def _write_story(plan, files, writer, brief, notes, language, style, temperature, seed, problems,
+                     narration_style=planner.NARRATION_STYLES[0]):
         """Dedicated storytelling pass once clips/timings are fixed: writes a
-        calm, cohesive day-story across spaced spoken slots."""
+        cohesive, expressive story across spaced spoken slots."""
         spoken = planner.spoken_slots(plan["items"])
-        prompt = planner.story_prompt(plan, files, brief, notes, language, style)
+        prompt = planner.story_prompt(plan, files, brief, notes, language, style, narration_style=narration_style)
         try:
             reply = D()._llm_json(writer, prompt, planner.story_schema(len(spoken)), temperature, seed + 33,
-                                  tries=2, max_tokens=2000)
+                                  tries=2, max_tokens=5000)
         except RuntimeError as e:
             print(f"[storyreel] story pass failed ({e}): keeping plan lines")
             return
@@ -538,16 +555,17 @@ class StoryReelPlan:
                 "max_words": round(max(3, int(planner._window_seconds(plan["items"], k) * planner.WORDS_PER_SECOND)) * 1.2)}
                for k in todo]
         prompt = (f"These narration lines for a short reel, in {language}, are too long for their shots. Rewrite each "
-                  "one in at most its max_words words. Drop extra details rather than compressing grammar: write ONE "
+                  "one slightly shorter without changing its natural tone. Drop extra details rather than compressing grammar: write ONE "
                   "complete, natural spoken sentence with every 'I', 'the', 'a', 'my', and verb intact, keeping any "
-                  "pause ('...' or '—') and the calm, first-person voice: "
+                  "pause ('...' or '—') and the human first-person voice: "
                   f"{json.dumps(ask, ensure_ascii=False)}. "
-                  'Answer only with JSON: {"lines": ["...", ...]} (the same number, in order).')
+                  "Think briefly once cleanly without counting words in your thoughts, "
+                  'then answer only with JSON: {"lines": ["...", ...]} (the same number, in order).')
         schema = {"type": "object", "properties": {"lines": {"type": "array", "items": {"type": "string"},
                                                              "minItems": len(todo), "maxItems": len(todo)}},
                   "required": ["lines"]}
         try:
-            reply = D()._llm_json(writer, prompt, schema, temperature, seed + 77, tries=2, max_tokens=1500)
+            reply = D()._llm_json(writer, prompt, schema, temperature, seed + 77, tries=2, max_tokens=4000)
         except RuntimeError as e:
             print(f"[storyreel] shortening the lines failed ({e}): trimmed instead")
             return

@@ -15,12 +15,37 @@ WORDS_PER_SECOND = 2.6  # narration budget per second of a shot (Chatterbox spea
 PHOTO_SECONDS = (1.5, 5.0)
 CLIP_SECONDS = (1.2, 8.0)
 TOLERANCE = 0.10
+NARRATION_STYLES = ["wildlife & nature (expressive)", "quiet day (classic)"]
+
+# Per-beat Chatterbox (exaggeration, cfg_weight) arc so delivery lifts on surprises/peaks
+# and settles warmly on openings/closings instead of staying flat across the reel.
+ROLE_TONES = {
+    "hook": {"intensity": 0.56, "cfg": 0.48},
+    "setup": {"intensity": 0.50, "cfg": 0.50},
+    "build": {"intensity": 0.60, "cfg": 0.45},
+    "peak": {"intensity": 0.70, "cfg": 0.42},
+    "ending": {"intensity": 0.48, "cfg": 0.52},
+    "outro": {"intensity": 0.50, "cfg": 0.50},
+}
 
 
 def _round(x):
     return round(float(x), 2)
 
 
+# Conversational, human personal story for wildlife & nature footage — NOT a documentary.
+WILDLIFE_VOICE = (
+    "You are the photographer yourself, talking casually and warmly to your audience—like telling friends "
+    "what actually happened while you were out with your camera. NEVER sound like a nature documentary, "
+    "narrator voiceover, or dramatic poet. Ban clichés like 'the air holds its breath', 'perfect stillness', "
+    "'watch the light shift', 'nature reminds us', or hushed whispering statements. "
+    "Instead, speak like a real person in plain, candid, expressive English with contractions ('I'd', 'didn't', "
+    "'it's', 'you'll'), natural reactions ('honestly', 'for a second there', 'look at that'), and varied rhythm: "
+    "pair quick, human observations ('Wait for it...', 'Right there—see that?') with fuller thoughts about "
+    "the wait, what surprised you, or how the bird or animal reacted. Use '...' where a person naturally pauses "
+    "to think or react, and '—' for mid-sentence emphasis. Ground every line in what is happening on screen "
+    "without inventing species names, places, or numbers not present in the notes. "
+)
 # How the narration sounds (2026-11-22, the user: "make it a story, not describing the scene; a warm,
 # human style with emotions"; 2026-12-16: "story of a day and the mood in calm tone").
 STORY_VOICE = (
@@ -111,7 +136,8 @@ def prompt(files, target, style, brief, open_with="", must_include=(), notes="",
                  f"{json.dumps(moods)}. Unless the material is clearly high-energy or comedic, choose a calm, "
                  "grounded, reflective mood (such as 'nostalgic memoir', 'travel field notes', or 'behind the lens') "
                  "rather than 'poetic' or dramatic ones. ")
-    text += ('Answer only with JSON: {"title": "...", "hook": "...", ' + ('"mood": "...", ' if moods else "")
+    text += ('Keep your internal reasoning concise and decisive, then answer only with JSON: '
+             '{"title": "...", "hook": "...", ' + ('"mood": "...", ' if moods else "")
              + '"items": [{"file": "...", "segment": [start, end], "seconds": 3.0, "role": "hook", '
              '"camera_move": "none", "transition": "cut", "line": "..."}], "dropped": [{"file": "...", '
              '"why": "..."}], "outro": "..."}')
@@ -138,14 +164,28 @@ def spoken_slots(items):
     return spoken
 
 
-def story_prompt(plan, files, brief="", notes="", language="English", style=""):
-    """Second-pass prompt: now that clips/timings are locked, write a cohesive,
-    calm first-person story of a day across the `spoken_slots` beats."""
+def beat_tones_for_plan(plan):
+    """Per-spoken-slot Chatterbox tone settings matching each beat's story role."""
+    items = plan.get("items") or []
+    tones = []
+    for it in items:
+        if it.get("line"):
+            role = it.get("role") if it.get("role") in ROLE_TONES else "build"
+            tones.append(dict(ROLE_TONES[role]))
+    tones.append(dict(ROLE_TONES["outro"]))
+    return tones
+
+
+def story_prompt(plan, files, brief="", notes="", language="English", style="",
+                 narration_style="wildlife & nature (expressive)"):
+    """Second-pass prompt: now that clips/timings are locked, write cohesive,
+    expressive narration across the `spoken_slots` beats."""
     by_name = {f["name"]: f for f in files}
     items = plan["items"]
     n = len(items)
     spoken = spoken_slots(items)
     spoken_set = set(spoken)
+    wildlife = narration_style != NARRATION_STYLES[1]
     beats = []
     for pos, k in enumerate(spoken):
         it = items[k]
@@ -162,22 +202,57 @@ def story_prompt(plan, files, brief="", notes="", language="English", style=""):
         while j < n and j not in spoken_set:
             span_s += items[j]["seconds"]
             j += 1
-        subj = str(cap.get("subject") or "").lower()
-        setting = str(cap.get("setting") or "").lower()
+        subj = str(cap.get("subject") or "")
+        setting = str(cap.get("setting") or "")
         b = {
             "beat": pos + 1,
             "role": it["role"],
-            "max_words": max(8, min(16, int(span_s * WORDS_PER_SECOND * 0.82))),
+            ("approx_words" if wildlife else "max_words"): (
+                max(14, min(28, int(span_s * WORDS_PER_SECOND * 0.98))) if wildlife
+                else max(8, min(16, int(span_s * WORDS_PER_SECOND * 0.82)))
+            ),
         }
-        place = [w for w in ("forest", "woods", "lake", "coast", "beach", "mountain", "city", "street", "home")
-                 if w in setting or w in subj]
-        if place:
-            b["where"] = place[0]
-        if "dog" in subj:
-            b["with"] = "my dog"
+        if wildlife:
+            for key in ("subject", "action", "setting", "mood"):
+                val = str(cap.get(key) or "").strip()
+                if val:
+                    b[key] = val
+        else:
+            subj_l = subj.lower()
+            set_l = setting.lower()
+            place = [w for w in ("forest", "woods", "lake", "coast", "beach", "mountain", "city", "street", "home")
+                     if w in set_l or w in subj_l]
+            if place:
+                b["where"] = place[0]
+            if "dog" in subj_l:
+                b["with"] = "my dog"
         if f.get("note"):
             b["person_note"] = f["note"]
         beats.append(b)
+    if wildlife:
+        return (
+            f"You are writing the spoken narration in {language} for a {len(beats)}-beat personal wildlife & nature "
+            "reel (the creator talking directly to viewers over their own footage, with short silent breathing gaps "
+            "between beats so real outdoor sound can come through). "
+            + (f"Context from the creator (treat as true): {brief.strip()} " if brief.strip() else "")
+            + (f"Notes about the shots (treat as true): {notes.strip()} " if notes.strip() else "")
+            + (f"Mood colour (keep it personal, lively, and human—never a stiff documentary): {style} " if style else "")
+            + WILDLIFE_VOICE
+            + "Rules: "
+            "1. Tell ONE engaging, personal story across the beats—NOT a documentary! Follow a human arc: "
+            "hook (grabbing attention casually or sharing why you stayed) -> setup (what you noticed first) "
+            "-> build (the wait, tension, or funny/surprising detail) -> peak (the payoff moment when it happens) "
+            "-> ending (a warm, genuine closing thought). "
+            "2. Write 2 natural spoken sentences per beat (roughly around 'approx_words' words—usually 15 to 26 words), "
+            "so the story actually has meat and emotion instead of tiny 5-word fragments. Vary sentence openings—never start two beats the same way. "
+            "3. Use '...' in 2-3 beats right before a reaction or turn so the speaker pauses naturally, and '—' for vocal emphasis. "
+            "4. Connect naturally to each beat's 'subject', 'action', 'setting', and 'person_note' from a first-person human perspective. "
+            "5. Also write a natural 2-5 word 'title' and a 3-5 word 'hook' text overlay for the opening shot. "
+            f"Beats: {json.dumps(beats, ensure_ascii=False, separators=(',', ':'))}. "
+            "Think briefly in 1 short paragraph (plan the arc once—do NOT count words or rewrite drafts in your thoughts), "
+            'then answer only with JSON: {"title": "...", "hook": "...", "lines": ["...", ...]} '
+            f"(exactly {len(beats)} strings in 'lines')."
+        )
     return (
         f"You are writing the voiceover in {language} for a calm, personal reel about someone's day ({len(beats)} "
         "spoken beats, with quiet visual pauses between them). "

@@ -330,9 +330,9 @@
     "chatterbox",
     0.0,
     "",
-    1.25,
+    1.0,
     "# word: how to say it\nNuthatch: nut hatch\n",
-    0.2
+    0.35
    ],
    "title": "Narrate (runs only when Render's narration is on)"
   },

@@ -110,12 +110,26 @@ class PlanTests(unittest.TestCase):
             {"file": "c.jpg", "segment": [0, 0], "seconds": 3.0, "role": "ending", "line": ""},
         ]}
         p, _ = plan.validate(raw, self.files, 15, 3.5, TRANSITIONS, log=lambda *_: None)
-        sp = plan.story_prompt(p, self.files, brief="", notes="", style="calm")
+        sp = plan.story_prompt(p, self.files, brief="", notes="", style="calm",
+                               narration_style=plan.NARRATION_STYLES[1])
         self.assertIn("story of a day", sp.lower())
         slots = plan.spoken_slots(p["items"])
         self.assertGreaterEqual(len(slots), 2)
         sch = plan.story_schema(len(slots))
         self.assertEqual(sch["properties"]["lines"]["minItems"], len(slots))
+
+    def test_wildlife_story_prompt_and_tones(self):
+        raw = {"title": "T", "hook": "H", "outro": "Follow", "items": [
+            {"file": "a.mp4", "segment": [0.5, 4.0], "seconds": 3.5, "role": "hook", "line": "Hold still..."},
+            {"file": "b.mov", "segment": [6.0, 9.5], "seconds": 3.5, "role": "peak", "line": "Right there — a quick turn."},
+            {"file": "c.jpg", "segment": [0, 0], "seconds": 3.0, "role": "ending", "line": "Then quiet again."},
+        ]}
+        p, _ = plan.validate(raw, self.files, 20, 3.5, TRANSITIONS, log=lambda *_: None)
+        sp = plan.story_prompt(p, self.files, brief="morning bird walk", notes="", style="calm")
+        self.assertIn("not a documentary", sp.lower())
+        tones = plan.beat_tones_for_plan(p)
+        self.assertEqual(len(tones), 4)  # 3 spoken items + outro
+        self.assertGreater(tones[1]["intensity"], tones[2]["intensity"])  # peak > ending
 
 
 class AnalyzeTests(unittest.TestCase):

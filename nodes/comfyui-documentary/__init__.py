@@ -433,8 +433,8 @@ VOICE_PRESETS = {
     "species spotlight": {"voice": "af_bella", "intensity": 0.7, "cfg": 0.45, "stretch": 1.0, "semitones": 0, "kokoro_speed": 1.05},
 }
 AUTO_VOICE = "auto (from mood)"
-# Your own voice (my_voice): calm, grounded expression and delivery.
-MY_VOICE_INTENSITY, MY_VOICE_CFG = 0.36, 0.50
+# Your own voice (my_voice): warm, grounded expression and natural delivery.
+MY_VOICE_INTENSITY, MY_VOICE_CFG = 0.52, 0.48
 
 # After the Prompts node's "photo_analysis" text (prompts.py): the background, the note and the answer format.
 LOOK_TAIL = (
@@ -465,26 +465,33 @@ def _llm_request(path, body=None, timeout=900):
 def _llm_json(model, content, schema, temperature, seed, images=None, tries=3, max_tokens=3000):
     """The model's answer as JSON (constrained to the schema). A model can get
     stuck repeating itself (seen with qwen2.5vl): the answer is cut at
-    max_tokens, and a broken answer is asked again with another seed."""
+    max_tokens, and a broken answer is asked again with another seed.
+    Models with 'think' in the ID keep thinking enabled and get extra token room."""
+    import re
+
     parts = content
     if images:
         parts = [{"type": "text", "text": content}] + [
             {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}} for b64 in images]
+    wants_think = "think" in (model or "").lower()
+    eff_tokens = max(max_tokens, 16384) if wants_think else max_tokens
     reply = ""
     for attempt in range(tries):
         body = {"model": model, "messages": [{"role": "user", "content": parts}],
-                "temperature": temperature, "seed": seed + 1000 * attempt, "max_tokens": max_tokens,
-                "response_format": {"type": "json_schema", "json_schema": {"name": "answer", "schema": schema}},
-                "chat_template_kwargs": {"enable_thinking": False}}
+                "temperature": temperature, "seed": seed + 1000 * attempt, "max_tokens": eff_tokens,
+                "response_format": {"type": "json_schema", "json_schema": {"name": "answer", "schema": schema}}}
+        if not wants_think:
+            body["chat_template_kwargs"] = {"enable_thinking": False}
         try:
             reply = _llm_request("/v1/chat/completions", body)["choices"][0]["message"].get("content") or ""
         except urllib.error.HTTPError as e:
             error = e.read().decode(errors="replace")[:500]
             raise RuntimeError(f"LLM ({LLM_URL}, {model}) said {e.code}: {error}")
+        cleaned = re.sub(r"<think>.*?</think>", "", reply, flags=re.S).strip()
         try:
-            return json.loads(reply)
+            return json.loads(cleaned)
         except json.JSONDecodeError:
-            print(f"[documentary] {model}: no valid JSON (try {attempt + 1} of {tries}): {reply[:200]!r}")
+            print(f"[documentary] {model}: no valid JSON (try {attempt + 1} of {tries}): {cleaned[:200]!r}")
     raise RuntimeError(f"{model} did not answer with JSON; run again or change the seed. Reply: {reply[:500]}")
 
 
@@ -1366,20 +1373,21 @@ class NarrateStoryboard:
                 print("[documentary] my_voice is connected: using Chatterbox instead of Kokoro")
             preset["reference"] = _own_voice(my_voice)
             preset["semitones"] = 0
-            # As you speak: a mood's strong expression and low cfg over-acted your
-            # voice and mispronounced words; a higher cfg keeps closer to the
-            # recording, accent included, and no mood pace. intensity > 0 still sets it.
+            # Keep close to your natural accent/timbre while allowing expressive lift
+            # (or per-beat tones from StoryReelPlan). intensity > 0 overrides.
             if intensity <= 0:
-                preset["intensity"] = min(preset["intensity"], MY_VOICE_INTENSITY)
-            preset["cfg"] = max(preset["cfg"], MY_VOICE_CFG)
-            preset["stretch"] = max(0.93, min(preset["stretch"], 1.0))
+                preset["intensity"] = min(max(preset["intensity"], 0.45), 0.62)
+            preset["cfg"] = max(preset["cfg"], 0.42)
+            preset["stretch"] = max(0.95, min(preset["stretch"], 1.0))
             engine = "chatterbox"
+        beat_tones = storyboard.get("beat_tones") if intensity <= 0 else None
         if engine == "kokoro":
             clips, timings = _kokoro_clips([say(t) for t in texts], preset["voice"], preset["kokoro_speed"] * speed,
                                            device)
         else:
-            clips, timings = _chatterbox_clips(texts, preset, speed, device, say, sentence_pause)
-        if _limit(storyboard) > 0:
+            clips, timings = _chatterbox_clips(texts, preset, speed, device, say, sentence_pause,
+                                               beat_tones=beat_tones, own_voice=(my_voice is not None))
+        if _limit(storyboard) > 0 and not storyboard.get("no_speedup"):
             clips, timings = _fit_length(storyboard, clips, timings, n, max_speedup)
         full = np.concatenate(clips)
         audio = {"waveform": torch.from_numpy(full)[None, None, :], "sample_rate": KOKORO_RATE}
@@ -1719,11 +1727,41 @@ def _clean_tts_chunk(wav, sr):
     return wav.astype(np.float32)
 
 
-def _chatterbox_clips(texts, preset, speed, device, say=None, pause=0.0):
-    """One clip per text. Short adjacent sentences (up to ~110 chars) stay
-    together for natural phrasing while longer runs split at sentence boundaries
-    with `pause` (longer on trailing ellipses); `say` respells words for the
-    voice only."""
+def _phrase_parts(text, default_pause):
+    """Split a beat into spoken phrases at sentence breaks and explicit pause
+    markers ('...', '…', ' — '), returning [(spoken_chunk, gap_after_s, subtitle_text)].
+    Splitting at ellipses/em-dashes lets Chatterbox breathe cleanly instead of
+    rushing past punctuation, while keeping subtitles accurate."""
+    import re
+
+    chunks = _sentences(text, limit=110)
+    out = []
+    for k, chunk in enumerate(chunks):
+        # Split long or deliberate ellipsis/dash turns inside a chunk when each side has >= 2 words
+        subparts = re.split(r"\s*(?:\.\.\.|…|\s—\s|\s–\s)\s*", chunk.strip())
+        subparts = [p.strip() for p in subparts if p.strip()]
+        if len(subparts) > 1 and all(len(p.split()) >= 2 for p in subparts):
+            for j, sp in enumerate(subparts):
+                is_last_sub = (j == len(subparts) - 1)
+                if not is_last_sub:
+                    clean = sp.rstrip(",;:") + ("." if sp[-1:] not in ".!?" else "")
+                    out.append((clean, max(default_pause, 0.45), sp))
+                else:
+                    gap = (max(default_pause, 0.48) if chunk.rstrip().endswith(("...", "…")) else default_pause) if k < len(chunks) - 1 else 0.0
+                    clean = sp.rstrip(".… ") + "." if sp.rstrip().endswith(("...", "…")) else sp
+                    out.append((clean, gap, sp))
+        else:
+            gap = (max(default_pause, 0.48) if chunk.rstrip().endswith(("...", "…")) else default_pause) if k < len(chunks) - 1 else 0.0
+            clean = chunk.rstrip()
+            if clean.endswith(("...", "…")):
+                clean = clean.rstrip(".… ") + "."
+            out.append((clean, gap, chunk))
+    return out
+
+
+def _chatterbox_clips(texts, preset, speed, device, say=None, pause=0.0, beat_tones=None, own_voice=False):
+    """One clip per text with natural breath pauses on ellipses/dashes and
+    optional per-beat emotional arcs (`beat_tones`: list of {intensity, cfg})."""
     import librosa
 
     say = say or (lambda t: t)
@@ -1732,14 +1770,19 @@ def _chatterbox_clips(texts, preset, speed, device, say=None, pause=0.0):
         reference = preset.get("reference") or _reference_clip(preset["voice"], device)
         stretch = preset["stretch"] * speed
         clips, timings = [], []
-        for text in texts:
-            parts, chunks = [], _sentences(text, limit=110)
-            for k, chunk in enumerate(chunks):
+        for idx, text in enumerate(texts):
+            tone = beat_tones[idx] if beat_tones and idx < len(beat_tones) and isinstance(beat_tones[idx], dict) else None
+            exag = float(tone.get("intensity", preset["intensity"])) if tone else preset["intensity"]
+            cfg_w = float(tone.get("cfg", preset["cfg"])) if tone else preset["cfg"]
+            if own_voice:
+                exag = min(max(exag, 0.40), 0.72)
+                cfg_w = min(max(cfg_w, 0.38), 0.58)
+            parts, phrase_items = [], _phrase_parts(text, pause)
+            for clean_chunk, gap_s, _sub in phrase_items:
                 comfy.model_management.throw_exception_if_processing_interrupted()
-                wav = model.generate(say(chunk), audio_prompt_path=reference, exaggeration=preset["intensity"],
-                                     cfg_weight=preset["cfg"]).squeeze(0).cpu().numpy().astype(np.float32)
+                wav = model.generate(say(clean_chunk), audio_prompt_path=reference, exaggeration=exag,
+                                     cfg_weight=cfg_w).squeeze(0).cpu().numpy().astype(np.float32)
                 wav = _clean_tts_chunk(wav, model.sr)
-                gap_s = (max(pause, 0.35) if chunk.rstrip().endswith(("...", "…")) else pause) if k < len(chunks) - 1 else 0.0
                 gap = np.zeros(int(model.sr * gap_s), dtype=np.float32) if gap_s > 0 else np.zeros(0, dtype=np.float32)
                 parts.append(np.concatenate([wav, gap]) if len(gap) else wav)
             clip = np.concatenate(parts)
@@ -1752,8 +1795,8 @@ def _chatterbox_clips(texts, preset, speed, device, say=None, pause=0.0):
             clips.append(clip)
             # Resampling and polishing keep the parts' proportions.
             scale, spans, pos = len(clip) / raw, [], 0
-            for chunk, part in zip(chunks, parts):
-                spans.append((chunk, round(pos * scale), round((pos + len(part)) * scale)))
+            for (_clean, _gap, sub_txt), part in zip(phrase_items, parts):
+                spans.append((sub_txt, round(pos * scale), round((pos + len(part)) * scale)))
                 pos += len(part)
             timings.append(spans)
         return clips, timings
