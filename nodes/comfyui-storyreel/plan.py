@@ -11,7 +11,8 @@ import re
 
 ROLES = ["hook", "setup", "build", "peak", "ending"]
 CAMERA = ["zoom in", "zoom out", "pan right", "pan left", "none"]
-WORDS_PER_SECOND = 2.6  # narration budget per second of a shot (Chatterbox speaks ~2.8-3.3)
+WORDS_PER_SECOND = 2.6  # narration budget per second of a shot (classic mode with speedup allowed)
+EXPRESSIVE_WPS = 2.1    # measured Chatterbox expressive rate with pauses & no_speedup=True (~2.2-2.3 wps)
 PHOTO_SECONDS = (1.5, 5.0)
 CLIP_SECONDS = (1.2, 8.0)
 TOLERANCE = 0.10
@@ -144,23 +145,66 @@ def prompt(files, target, style, brief, open_with="", must_include=(), notes="",
     return text
 
 
-def spoken_slots(items):
+def _caption_for(item, by_name):
+    f = by_name.get(item.get("file"))
+    if not f:
+        return {}
+    a = f.get("analysis") or {}
+    cap = a.get("caption") or {}
+    if item.get("kind") == "clip" and item.get("segment"):
+        for c in a.get("candidates", []):
+            if _overlap(c["span"], item["segment"]) > 0:
+                return c.get("caption") or cap
+    return cap
+
+
+def _subject_key(item, by_name):
+    raw = str((_caption_for(item, by_name) or {}).get("subject") or "").strip().lower()
+    raw = re.sub(r"[^a-z0-9\s]", "", raw)
+    raw = re.sub(r"\s+", " ", raw).strip()
+    if not raw or raw.startswith("no ") or raw in ("none", "unknown", "trees", "forest", "landscape"):
+        return f"file:{item.get('file', '')}"
+    return raw
+
+
+def same_subject(a, b, by_name):
+    """True when two items show the same file or the same detected subject."""
+    if a.get("file") == b.get("file"):
+        return True
+    ka, kb = _subject_key(a, by_name), _subject_key(b, by_name)
+    if ka.startswith("file:") or kb.startswith("file:"):
+        return False
+    return ka == kb
+
+
+def spoken_slots(items, files=None, wildlife=False):
     """Indexes of items that carry narration, leaving short breathing shots
-    silent so every spoken line has room for a full, calm sentence."""
+    silent so every spoken line has room for a full, calm sentence.
+    In wildlife mode (when `files` is given), a different-subject shot always
+    gets its own beat so narration never spills onto the wrong animal."""
     n = len(items)
     if n <= 2:
         return list(range(n))
+    by_name = {f["name"]: f for f in files} if (files and wildlife) else None
     spoken = [0]
     since = items[0]["seconds"]
     for k in range(1, n - 1):
         rem = sum(it["seconds"] for it in items[k:])
-        need_peak = items[k]["role"] == "peak" and since >= 3.5 and rem >= 5.5
-        if (need_peak or since >= 5.2) and rem >= 4.0:
-            spoken.append(k)
-            since = items[k]["seconds"]
+        if by_name is not None:
+            if not same_subject(items[spoken[-1]], items[k], by_name) or since >= 5.2:
+                spoken.append(k)
+                since = items[k]["seconds"]
+            else:
+                since += items[k]["seconds"]
         else:
-            since += items[k]["seconds"]
-    spoken.append(n - 1)
+            need_peak = items[k]["role"] == "peak" and since >= 3.5 and rem >= 5.5
+            if (need_peak or since >= 5.2) and rem >= 4.0:
+                spoken.append(k)
+                since = items[k]["seconds"]
+            else:
+                since += items[k]["seconds"]
+    if spoken[-1] != n - 1:
+        spoken.append(n - 1)
     return spoken
 
 
@@ -183,32 +227,30 @@ def story_prompt(plan, files, brief="", notes="", language="English", style="",
     by_name = {f["name"]: f for f in files}
     items = plan["items"]
     n = len(items)
-    spoken = spoken_slots(items)
-    spoken_set = set(spoken)
     wildlife = narration_style != NARRATION_STYLES[1]
+    spoken = spoken_slots(items, files=files, wildlife=wildlife)
+    spoken_set = set(spoken)
     beats = []
     for pos, k in enumerate(spoken):
         it = items[k]
         f = by_name[it["file"]]
-        a = f.get("analysis") or {}
-        cap = a.get("caption") or {}
-        if it["kind"] == "clip":
-            for c in a.get("candidates", []):
-                if _overlap(c["span"], it["segment"]) > 0:
-                    cap = c.get("caption") or cap
-                    break
+        cap = _caption_for(it, by_name)
         span_s = it["seconds"]
         j = k + 1
         while j < n and j not in spoken_set:
+            if wildlife and not same_subject(it, items[j], by_name):
+                break
             span_s += items[j]["seconds"]
             j += 1
         subj = str(cap.get("subject") or "")
         setting = str(cap.get("setting") or "")
+        speak_s = max(span_s - 0.65, 1.5)  # reserve lead-in + trailing pause inside the shot
         b = {
             "beat": pos + 1,
             "role": it["role"],
-            ("approx_words" if wildlife else "max_words"): (
-                max(14, min(28, int(span_s * WORDS_PER_SECOND * 0.98))) if wildlife
+            "seconds": _round(span_s),
+            "max_words": (
+                max(5, min(20, int(speak_s * EXPRESSIVE_WPS))) if wildlife
                 else max(8, min(16, int(span_s * WORDS_PER_SECOND * 0.82)))
             ),
         }
@@ -243,8 +285,8 @@ def story_prompt(plan, files, brief="", notes="", language="English", style="",
             "hook (grabbing attention casually or sharing why you stayed) -> setup (what you noticed first) "
             "-> build (the wait, tension, or funny/surprising detail) -> peak (the payoff moment when it happens) "
             "-> ending (a warm, genuine closing thought). "
-            "2. Write 2 natural spoken sentences per beat (roughly around 'approx_words' words—usually 15 to 26 words), "
-            "so the story actually has meat and emotion instead of tiny 5-word fragments. Vary sentence openings—never start two beats the same way. "
+            "2. Write 1 tight, vivid spoken line (or 2 very short ones) strictly <= its 'max_words' words so the "
+            "line finishes BEFORE the video cuts to the next subject. Vary sentence openings—never start two beats the same way. "
             "3. Use '...' in 2-3 beats right before a reaction or turn so the speaker pauses naturally, and '—' for vocal emphasis. "
             "4. Connect naturally to each beat's 'subject', 'action', 'setting', and 'person_note' from a first-person human perspective. "
             "5. Also write a natural 2-5 word 'title' and a 3-5 word 'hook' text overlay for the opening shot. "
@@ -359,30 +401,35 @@ def line_budget(item, extra_seconds=0.0):
     return max(3, int((item["seconds"] + extra_seconds) * WORDS_PER_SECOND))
 
 
-def _window_seconds(items, k):
-    """Seconds available to item `k`'s line, including any silent shots right after it."""
+def _window_seconds(items, k, by_name=None, strict_sync=False):
+    """Seconds available to item `k`'s line, including any eligible silent shots right after it."""
     s = items[k]["seconds"]
     j = k + 1
     while j < len(items) and not items[j]["line"]:
+        if strict_sync and by_name is not None and not same_subject(items[k], items[j], by_name):
+            break
         s += items[j]["seconds"]
         j += 1
     return s
 
 
-def long_lines(plan, slack=1.3):
+def long_lines(plan, slack=1.3, by_name=None, strict_sync=False, wps=WORDS_PER_SECOND):
     """Indexes of items whose line is too long to speak over the item and any
-    silent breathing shots right after it."""
+    eligible silent breathing shots right after it."""
     items = plan["items"]
     return [k for k, it in enumerate(items)
-            if it["line"] and len(it["line"].split()) > max(3, int(_window_seconds(items, k) * WORDS_PER_SECOND)) * slack]
+            if it["line"] and len(it["line"].split()) > max(
+                3, int(max(_window_seconds(items, k, by_name, strict_sync) - (0.65 if strict_sync else 0.0), 1.2) * wps)
+            ) * slack]
 
 
-def trim_lines(plan, slack=1.5):
+def trim_lines(plan, slack=1.5, by_name=None, strict_sync=False, wps=WORDS_PER_SECOND):
     items = plan["items"]
     for k, it in enumerate(items):
-        budget = max(3, int(_window_seconds(items, k) * WORDS_PER_SECOND))
+        avail = max(_window_seconds(items, k, by_name, strict_sync) - (0.65 if strict_sync else 0.0), 1.2)
+        budget = max(3, int(avail * wps))
         if it["line"] and len(it["line"].split()) > budget * slack:
-            it["line"] = _trim_words(it["line"], round(budget * 1.2))
+            it["line"] = _trim_words(it["line"], max(3, round(budget * (1.1 if strict_sync else 1.2))))
 
 
 def validate(raw, files, target, outro_seconds, transitions, open_with="", must_include=(), narration=True,

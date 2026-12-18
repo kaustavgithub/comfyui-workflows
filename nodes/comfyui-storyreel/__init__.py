@@ -461,13 +461,21 @@ class StoryReelPlan:
             mood = plan.get("mood") if plan.get("mood") in moods else d.DEFAULT_MOOD
         plan["mood"] = mood
         story_style = d.MOODS.get(mood, "")
+        expressive = narration_style != planner.NARRATION_STYLES[1]
         if source == "writer" and narration and not plan.get("fallback"):
             self._write_story(plan, files, writer_model.strip(), brief, general, language, story_style,
                               temperature, seed, problems, narration_style=narration_style)
         if source == "writer" and narration:
-            self._shorten(plan, writer_model.strip(), language, temperature, seed, problems)
+            self._shorten(plan, writer_model.strip(), language, temperature, seed, problems,
+                          by_name=by_name, strict_sync=expressive)
         if narration:
-            planner.trim_lines(plan)
+            planner.trim_lines(
+                plan,
+                slack=1.25 if expressive else 1.5,
+                by_name=by_name,
+                strict_sync=expressive,
+                wps=planner.EXPRESSIVE_WPS if expressive else planner.WORDS_PER_SECOND,
+            )
         if not plan.get("outro"):
             plan["outro"] = d.DEFAULT_OUTRO
         if language.strip().lower() == "english" and "follow" not in plan["outro"].lower():
@@ -487,7 +495,6 @@ class StoryReelPlan:
         stand_in = np.zeros(int(max(length + 1.0 - 7.2, 1.0) * rate), np.float32)
         subjects = [str((by_name[i["file"]]["analysis"].get("caption") or {}).get("subject", "")) for i in
                     plan["items"] if i["kind"] == "photo"]
-        expressive = narration_style != planner.NARRATION_STYLES[1]
         storyboard = {
             "images": images, "texts": texts, "title": plan["title"], "hook": plan.get("hook") or plan["title"],
             "outro": plan["outro"], "mood": mood, "custom_style": "", "brief": brief.strip(),
@@ -498,7 +505,7 @@ class StoryReelPlan:
             "motions": [i["camera_move"] for i in plan["items"]], "cover": 1, "prompts": d.DEFAULT_PROMPTS,
             "seed": seed, "audio": [stand_in], "sample_rate": rate, "outro_audio": None,
             "story_reel": {"plan": plan, "files": {n: by_name[n] for n in used}, "line_items": line_items,
-                           "target": float(target_seconds)},
+                           "target": float(target_seconds), "strict_sync": expressive},
         }
         shown = {k: plan[k] for k in ("title", "hook", "mood", "outro")}
         shown["items"] = [{k: i[k] for k in ("file", "segment", "seconds", "role", "camera_move", "transition", "line")}
@@ -524,7 +531,8 @@ class StoryReelPlan:
                      narration_style=planner.NARRATION_STYLES[0]):
         """Dedicated storytelling pass once clips/timings are fixed: writes a
         cohesive, expressive story across spaced spoken slots."""
-        spoken = planner.spoken_slots(plan["items"])
+        wildlife = narration_style != planner.NARRATION_STYLES[1]
+        spoken = planner.spoken_slots(plan["items"], files=files, wildlife=wildlife)
         prompt = planner.story_prompt(plan, files, brief, notes, language, style, narration_style=narration_style)
         try:
             reply = D()._llm_json(writer, prompt, planner.story_schema(len(spoken)), temperature, seed + 33,
@@ -545,14 +553,17 @@ class StoryReelPlan:
             plan["hook"] = str(reply["hook"]).strip().strip('"')
 
     @staticmethod
-    def _shorten(plan, writer, language, temperature, seed, problems):
+    def _shorten(plan, writer, language, temperature, seed, problems, by_name=None, strict_sync=False):
         """One request to shorten every line too long to speak over its item (cutting
         them off mid-sentence reads badly)."""
-        todo = planner.long_lines(plan)
+        wps = planner.EXPRESSIVE_WPS if strict_sync else planner.WORDS_PER_SECOND
+        todo = planner.long_lines(plan, slack=1.15 if strict_sync else 1.3, by_name=by_name,
+                                  strict_sync=strict_sync, wps=wps)
         if not todo:
             return
         ask = [{"line": plan["items"][k]["line"],
-                "max_words": round(max(3, int(planner._window_seconds(plan["items"], k) * planner.WORDS_PER_SECOND)) * 1.2)}
+                "max_words": max(3, int(max(planner._window_seconds(plan["items"], k, by_name, strict_sync)
+                                            - (0.65 if strict_sync else 0.0), 1.2) * wps))}
                for k in todo]
         prompt = (f"These narration lines for a short reel, in {language}, are too long for their shots. Rewrite each "
                   "one slightly shorter without changing its natural tone. Drop extra details rather than compressing grammar: write ONE "
@@ -666,7 +677,12 @@ class StoryReelRender:
                     line_timings[idx] = (narrated.get("timings") or [None] * len(narrated["audio"]))[k]
             closing = narrated.get("outro_audio")
             closing_timings, closing_text = narrated.get("outro_timings") or [], narrated.get("outro_text", "")
-            render.fit_to_lines(items, line_clips, files, rate, problems)
+            strict_sync = bool(sr.get("strict_sync"))
+            render.fit_to_lines(
+                items, line_clips, files, rate, problems,
+                strict_sync=strict_sync,
+                same_subject_fn=(lambda a, b: planner.same_subject(a, b, files)) if strict_sync else None,
+            )
         elif narration and narrated is None:
             problems.append("narration on, but no Narrate connected: none")
 

@@ -131,6 +131,96 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(len(tones), 4)  # 3 spoken items + outro
         self.assertGreater(tones[1]["intensity"], tones[2]["intensity"])  # peak > ending
 
+    def test_wildlife_spoken_slots_no_cross_subject_spill(self):
+        files = [
+            clip("a.jpg", "photo", quality=8),
+            clip("b.jpg", "photo", quality=8),
+            clip("c.jpg", "photo", quality=8),
+            clip("d.jpg", "photo", quality=8),
+        ]
+        files[0]["analysis"]["caption"]["subject"] = "Fallow deer"
+        files[1]["analysis"]["caption"]["subject"] = "Asian elephant"
+        files[2]["analysis"]["caption"]["subject"] = "Asian elephant"
+        files[3]["analysis"]["caption"]["subject"] = "Peacock"
+        items = [
+            {"file": "a.jpg", "kind": "photo", "role": "hook", "seconds": 5.0, "segment": None, "line": ""},
+            {"file": "b.jpg", "kind": "photo", "role": "build", "seconds": 5.0, "segment": None, "line": ""},
+            {"file": "c.jpg", "kind": "photo", "role": "build", "seconds": 5.0, "segment": None, "line": ""},
+            {"file": "d.jpg", "kind": "photo", "role": "ending", "seconds": 5.0, "segment": None, "line": ""},
+        ]
+        slots = plan.spoken_slots(items, files=files, wildlife=True)
+        # Fallow deer (0) and Asian elephant (1) are different subjects; second elephant (2) shares with (1); peacock (3) is ending.
+        self.assertEqual(slots, [0, 1, 3])
+        p = {"items": items}
+        sp = plan.story_prompt(p, files, narration_style=plan.NARRATION_STYLES[0])
+        self.assertIn('"max_words":9', sp)   # 5.0s deer beat: (5.0 - 0.65) * 2.1 = 9 words
+        self.assertIn('"max_words":19', sp)  # 10.0s elephant pair: (10.0 - 0.65) * 2.1 = 19 words
+        self.assertNotIn("approx_words", sp)
+
+    def test_crop_mode_and_strict_fit_to_lines(self):
+        # Load render.py with lightweight stubs for ComfyUI-only imports
+        fp_mod = types.ModuleType("folder_paths")
+        fp_mod.get_temp_directory = lambda: "/tmp"
+        sys.modules.setdefault("folder_paths", fp_mod)
+        doc_mod = types.ModuleType("storyreel.doc")
+        doc_mod.D = lambda: None
+        sys.modules.setdefault("storyreel.doc", doc_mod)
+        from storyreel import render
+
+        # Subject box wider than 9:16 crop window (0.316) -> framed
+        f_wide_box = {
+            "orientation": "landscape", "width": 3840, "height": 2160, "duration": 15.8,
+            "analysis": {
+                "fps": 15,
+                "track": {"cx": [0.73] * 238, "cy": [0.5] * 238},
+                "candidates": [{"span": [2.13, 6.47], "caption": {"shot": "medium"}, "subject_box": [0.35, 0.32, 0.89, 0.98]}],
+            },
+        }
+        self.assertEqual(render.crop_mode(f_wide_box, {"kind": "clip", "segment": [2.13, 6.47]}, "auto"), "framed")
+
+        # Vision box disagrees with tracker by > window*0.5 -> framed (not frozen single-frame crop)
+        f_disagree = {
+            "orientation": "landscape", "width": 3840, "height": 2160, "duration": 11.4,
+            "analysis": {
+                "fps": 15,
+                "track": {"cx": [0.64] * 170, "cy": [0.5] * 170},
+                "candidates": [{"span": [0.0, 4.33], "caption": {"shot": "medium"}, "subject_box": [0.33, 0.45, 0.44, 0.56]}],
+            },
+        }
+        self.assertEqual(render.crop_mode(f_disagree, {"kind": "clip", "segment": [0.0, 4.33]}, "auto"), "framed")
+
+        # Small centered subject matching tracker inside analysed span -> cover
+        f_centered = {
+            "orientation": "landscape", "width": 3840, "height": 2160, "duration": 10.0,
+            "analysis": {
+                "fps": 15,
+                "track": {"cx": [0.50] * 150, "cy": [0.5] * 150},
+                "candidates": [{"span": [1.0, 5.0], "caption": {"shot": "close-up"}, "subject_box": [0.42, 0.25, 0.58, 0.75]}],
+            },
+        }
+        self.assertEqual(render.crop_mode(f_centered, {"kind": "clip", "segment": [1.0, 5.0]}, "auto"), "cover")
+        # Stretched past analysed candidate span -> framed
+        self.assertEqual(render.crop_mode(f_centered, {"kind": "clip", "segment": [1.0, 7.0]}, "auto"), "framed")
+
+        # Strict fit_to_lines grows the spoken photo instead of spilling onto a different-subject silent shot
+        items = [
+            {"file": "deer.jpg", "kind": "photo", "seconds": 4.0},
+            {"file": "elephant.jpg", "kind": "photo", "seconds": 5.0},
+        ]
+        by_name = {
+            "deer.jpg": {"analysis": {"caption": {"subject": "Deer"}}},
+            "elephant.jpg": {"analysis": {"caption": {"subject": "Elephant"}}},
+        }
+        clips = [[0.0] * (1000 * 6), None]  # 6.0 s of speech at 1000 Hz
+        problems = []
+        render.fit_to_lines(
+            items, clips, by_name, 1000, problems,
+            strict_sync=True,
+            same_subject_fn=lambda a, b: plan.same_subject(a, b, by_name),
+        )
+        self.assertAlmostEqual(items[0]["seconds"], 6.35, places=2)
+        self.assertEqual(problems, [])
+
 
 class AnalyzeTests(unittest.TestCase):
     @classmethod

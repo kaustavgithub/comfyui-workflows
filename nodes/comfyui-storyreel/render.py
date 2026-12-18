@@ -94,15 +94,16 @@ class ClipScene:
         W, H = SIZE
         _, _, h, w = img.shape
         if self.mode == "framed":
-            # A square around the subject over a blurred, darker copy of the whole frame.
+            # Full frame width over a blurred, darker copy so wide shots never crop the subject.
             bg = D()._blur(_cover(img, W, H, 0.5, 0.5)) * 0.5
-            side = min(w, h)
-            x0 = int(min(max(cx * w - side / 2, 0), w - side))
-            y0 = int(min(max(cy * h - side / 2, 0), h - side))
-            sq = F.interpolate(img[:, :, y0:y0 + side, x0:x0 + side], size=(W, W), mode="bicubic",
-                               antialias=side > W, align_corners=False)
-            y = min(max(round(H * 0.44 - W / 2), 0), H - W)
-            bg[:, :, y:y + W, :] = sq
+            scale = min(W / w, H / h)
+            fw, fh = min(W, max(2, round(w * scale))), min(H, max(2, round(h * scale)))
+            fg = img if (fw == w and fh == h) else F.interpolate(
+                img, size=(fh, fw), mode="bicubic", antialias=(w > fw or h > fh), align_corners=False
+            )
+            y = min(max(round(H * 0.44 - fh / 2), 0), H - fh)
+            x = (W - fw) // 2
+            bg[:, :, y:y + fh, x:x + fw] = fg
             return bg.clamp(0, 1)
         return _cover(img, W, H, cx, cy).clamp(0, 1)
 
@@ -153,7 +154,8 @@ class PhotoScene:
 
 
 def crop_mode(f, item, setting):
-    """cover (portrait clips, or a landscape one whose subject stays in a 9:16 window) or framed."""
+    """cover (portrait clips, or a landscape one whose subject clearly fits in a 9:16 window)
+    or framed (full width over a blurred copy so wide subjects aren't cut off)."""
     if f["orientation"] == "portrait":
         return "cover"
     if setting == "fit":
@@ -164,12 +166,32 @@ def crop_mode(f, item, setting):
     sig_fps = a.get("fps") or analyze.SIGNAL_FPS
     s, e = item["segment"]
     cx = (a.get("track") or {}).get("cx") or []
-    part = cx[int(s * sig_fps):max(int(e * sig_fps), int(s * sig_fps) + 1)]
+    lo, hi = int(s * sig_fps), max(int(e * sig_fps), int(s * sig_fps) + 1)
+    part = cx[lo:hi]
     spread = float(np.percentile(part, 90) - np.percentile(part, 10)) if len(part) > 2 else 0.0
-    cap = (candidate_for(f, item) or {}).get("caption") or {}
+    cand = candidate_for(f, item)
+    cap = (cand or {}).get("caption") or {}
     window = (SIZE[0] / SIZE[1]) / (f["width"] / f["height"])  # the crop's share of the width
     wide = str(cap.get("shot", "")).startswith("wide")
-    return "cover" if spread <= window * 0.7 and not wide else "framed"
+    if wide or spread > window * 0.7:
+        return "framed"
+    # Don't crop if the detected subject is wider than (or nearly fills) the 9:16 window,
+    # if the vision box and motion tracker disagree badly (single-frame box would cut off
+    # moving subjects), or if the segment stretched past the analysed candidate span.
+    if cand:
+        box = cand.get("subject_box")
+        if box:
+            box_w = box[2] - box[0]
+            if box_w > window * 0.85:
+                return "framed"
+            if part:
+                anchor = (box[0] + box[2]) / 2
+                if abs(anchor - float(np.median(part))) > window * 0.5:
+                    return "framed"
+        span = cand.get("span")
+        if span and (s < span[0] - 1.0 or e > span[1] + 1.0):
+            return "framed"
+    return "cover"
 
 
 def candidate_for(f, item):
@@ -307,15 +329,19 @@ def place_lines(items, clips, rate, lead=0.30, gap=0.32):
     return starts, free
 
 
-def fit_to_lines(items, clips, files, rate, problems):
-    """An item shorter than its line (plus any silent shots right after it)
-    grows: a photo up to 7 s, a clip within the clip."""
+def fit_to_lines(items, clips, files, rate, problems, strict_sync=False, same_subject_fn=None):
+    """An item shorter than its line (plus any eligible silent shots right after it)
+    grows: a photo up to 10 s, a clip within the clip. With strict_sync, silent shots
+    only contribute room when they show the same subject, so speech doesn't spill onto
+    a different animal."""
     for k, (it, clip) in enumerate(zip(items, clips)):
         if clip is None:
             continue
         room = it["seconds"]
         j = k + 1
         while j < len(items) and clips[j] is None:
+            if strict_sync and same_subject_fn and not same_subject_fn(it, items[j]):
+                break
             room += items[j]["seconds"]
             j += 1
         need = len(clip) / rate + 0.35
@@ -333,7 +359,7 @@ def fit_to_lines(items, clips, files, rate, problems):
                 it["segment"] = [s, round(e2, 3)]
                 it["seconds"] = round(e2 - s, 3)
         if room + (it["seconds"] - before) < need - 0.05:
-            problems.append(f"{it['file']}: its line runs {need - room - (it['seconds'] - before):.1f} s into the next spoken shot")
+            problems.append(f"{it['file']}: its line runs {need - room - (it['seconds'] - before):.1f} s into the next shot")
 
 
 def mix(length, voice, voice_rate, speech_spans, clip_sound, loud_spans, music, music_rate, music_volume,
