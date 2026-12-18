@@ -221,6 +221,26 @@ class PlanTests(unittest.TestCase):
         self.assertAlmostEqual(items[0]["seconds"], 6.35, places=2)
         self.assertEqual(problems, [])
 
+    def test_brief_is_primary_story_spine(self):
+        brief = "Driving from Bangalore to Ooty through Bandipur forest; rare leopard in a tree."
+        p1 = plan.prompt(self.files, 60, "warm", brief)
+        self.assertIn("THE STORY TO TELL", p1)
+        self.assertLess(p1.index(brief), p1.index("The material, as an observer saw it"))
+        raw = {"title": "T", "hook": "H", "outro": "Follow", "items": [
+            {"file": "a.mp4", "segment": [0.5, 4.0], "seconds": 3.5, "role": "hook", "line": ""},
+            {"file": "c.jpg", "segment": [0, 0], "seconds": 4.0, "role": "peak", "line": ""},
+        ]}
+        p, _ = plan.validate(raw, self.files, 15, 3.5, TRANSITIONS, log=lambda *_: None)
+        for style in plan.NARRATION_STYLES:
+            sp = plan.story_prompt(p, self.files, brief=brief, narration_style=style)
+            self.assertIn("PRIMARY STORY BRIEF", sp)
+            # Brief is both near the top and reinforced after the Beats JSON to counter recency bias.
+            self.assertLess(sp.index(brief), sp.index("Beats:"))
+            self.assertGreater(sp.rindex(brief), sp.index("Beats:"))
+            if style == plan.NARRATION_STYLES[0]:
+                self.assertIn("complete, natural spoken sentence", sp.lower())
+                self.assertIn("brief or notes", sp.lower())
+
 
 class AnalyzeTests(unittest.TestCase):
     @classmethod

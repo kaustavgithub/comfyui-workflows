@@ -44,8 +44,8 @@ WILDLIFE_VOICE = (
     "'it's', 'you'll'), natural reactions ('honestly', 'for a second there', 'look at that'), and varied rhythm: "
     "pair quick, human observations ('Wait for it...', 'Right there—see that?') with fuller thoughts about "
     "the wait, what surprised you, or how the bird or animal reacted. Use '...' where a person naturally pauses "
-    "to think or react, and '—' for mid-sentence emphasis. Ground every line in what is happening on screen "
-    "without inventing species names, places, or numbers not present in the notes. "
+    "to think or react, and '—' for mid-sentence emphasis. Keep every line consistent with what is visible on screen "
+    "without inventing species names, places, or numbers not present in the brief or notes. "
 )
 # How the narration sounds (2026-11-22, the user: "make it a story, not describing the scene; a warm,
 # human style with emotions"; 2026-12-16: "story of a day and the mood in calm tone").
@@ -95,18 +95,21 @@ def prompt(files, target, style, brief, open_with="", must_include=(), notes="",
            narration=True, moods=None):
     seen = describe(files)
     words = int(target * WORDS_PER_SECOND * 0.7)
+    brief_clean = brief.strip()
     text = (
         f"You are the editor of a {target:.0f}-second vertical story reel (9:16) made from a person's own "
         f"video clips and photos. Put them in the order that tells the best story. "
-        f"The material, as an observer saw it (dates are when each was taken): "
+        + (f"THE STORY TO TELL (build the reel's structure, order, hook, peak, and ending around this—treat every "
+           f"detail as true): {brief_clean} " if brief_clean else "")
+        + f"The material, as an observer saw it (dates are when each was taken): "
         f"{json.dumps(seen, ensure_ascii=False, separators=(',', ':'))}. "
-        + (f"Background from the person (treat as true): {brief.strip()} " if brief.strip() else "")
         + (f"Notes from the person about the files (treat as true): {notes.strip()} " if notes.strip() else "")
         + "How to build the story: "
         "1. The hook: open on the strongest, most striking moving shot or picture, so the first 1.5 seconds "
         "make people stop scrolling. "
         "2. Then setup (where we are, who is there), build (things happen, momentum), the peak (the best "
-        "moment, the most emotional or exciting) and a quiet ending or payoff that closes the story. "
+        "moment, the most emotional or exciting—if the story brief names a biggest surprise or highlight, make "
+        "that shot the peak) and a quiet ending or payoff that closes the story. "
         "3. Mix clips and photos: never more than two photos in a row when clips are left. "
         "4. When the story does not decide the order, keep the dates' order. "
         "5. Leave out weak, blurred or near-duplicate material (two parts that show the same thing) and say "
@@ -271,34 +274,48 @@ def story_prompt(plan, files, brief="", notes="", language="English", style="",
         if f.get("note"):
             b["person_note"] = f["note"]
         beats.append(b)
+    brief_clean = brief.strip()
     if wildlife:
         return (
             f"You are writing the spoken narration in {language} for a {len(beats)}-beat personal wildlife & nature "
-            "reel (the creator talking directly to viewers over their own footage, with short silent breathing gaps "
-            "between beats so real outdoor sound can come through). "
-            + (f"Context from the creator (treat as true): {brief.strip()} " if brief.strip() else "")
+            "reel (the creator talking directly to viewers over their own footage). "
+            + (f"PRIMARY STORY BRIEF (this is the core story—build the entire narration arc around it, treat every "
+               f"detail as true, and make sure its key places, journey, and biggest surprise clearly come through): "
+               f"{brief_clean} " if brief_clean else "")
             + (f"Notes about the shots (treat as true): {notes.strip()} " if notes.strip() else "")
             + (f"Mood colour (keep it personal, lively, and human—never a stiff documentary): {style} " if style else "")
             + WILDLIFE_VOICE
             + "Rules: "
-            "1. Tell ONE engaging, personal story across the beats—NOT a documentary! Follow a human arc: "
-            "hook (grabbing attention casually or sharing why you stayed) -> setup (what you noticed first) "
-            "-> build (the wait, tension, or funny/surprising detail) -> peak (the payoff moment when it happens) "
-            "-> ending (a warm, genuine closing thought). "
-            "2. Write 1 tight, vivid spoken line (or 2 very short ones) strictly <= its 'max_words' words so the "
-            "line finishes BEFORE the video cuts to the next subject. Vary sentence openings—never start two beats the same way. "
+            + (
+                "1. Tell the story from the PRIMARY STORY BRIEF across the beats—NOT a documentary or a list of shot captions! "
+                "Open with the journey/setup from the brief, treat middle shots as moments along that story, "
+                "and land the brief's biggest surprise/payoff on the 'peak' or 'ending' beat. "
+                if brief_clean else
+                "1. Tell ONE engaging, personal story across the beats—NOT a documentary! Follow a human arc: "
+                "hook (grabbing attention casually or sharing why you stayed) -> setup (what you noticed first) "
+                "-> build (the wait, tension, or funny/surprising detail) -> peak (the payoff moment when it happens) "
+                "-> ending (a warm, genuine closing thought). "
+            )
+            + "2. Write ONE complete, natural spoken sentence per beat (never telegram-style fragments like "
+            "'Hawk, tall branch, looking left.'), keeping every 'I', 'we', 'the', 'a', and verb intact. "
+            "Stay <= its 'max_words' words so the line finishes BEFORE the video cuts to the next subject. "
+            "Vary sentence openings—never start two beats the same way. "
             "3. Use '...' in 2-3 beats right before a reaction or turn so the speaker pauses naturally, and '—' for vocal emphasis. "
-            "4. Connect naturally to each beat's 'subject', 'action', 'setting', and 'person_note' from a first-person human perspective. "
+            "4. Lead with the story (and the brief if given), using each beat's 'subject', 'action', 'setting', and "
+            "'person_note' only to stay truthful to what is on screen. Never invent unrelated places or settings. "
             "5. Also write a natural 2-5 word 'title' and a 3-5 word 'hook' text overlay for the opening shot. "
             f"Beats: {json.dumps(beats, ensure_ascii=False, separators=(',', ':'))}. "
-            "Think briefly in 1 short paragraph (plan the arc once—do NOT count words or rewrite drafts in your thoughts), "
+            + (f"Remember: anchor the whole story in the creator's brief ({brief_clean})—do NOT drop its key places, "
+               "journey, or biggest surprise, and do NOT write clipped caption fragments. " if brief_clean else "")
+            + "Think briefly in 1 short paragraph (plan the arc once—do NOT count words or rewrite drafts in your thoughts), "
             'then answer only with JSON: {"title": "...", "hook": "...", "lines": ["...", ...]} '
             f"(exactly {len(beats)} strings in 'lines')."
         )
     return (
         f"You are writing the voiceover in {language} for a calm, personal reel about someone's day ({len(beats)} "
         "spoken beats, with quiet visual pauses between them). "
-        + (f"What the person shared about it (treat as true): {brief.strip()} " if brief.strip() else "")
+        + (f"PRIMARY STORY BRIEF (build the entire voiceover around this, treat every detail as true, and include "
+           f"its key places, journey, and highlight): {brief_clean} " if brief_clean else "")
         + (f"Notes from the person (treat as true): {notes.strip()} " if notes.strip() else "")
         + (f"Mood colour (keep the voice calm, grounded and unhurried): {style} " if style else "")
         + STORY_VOICE
@@ -313,7 +330,8 @@ def story_prompt(plan, files, brief="", notes="", language="English", style="",
         "unrelated places (like a park, pond, or sunrise) that aren't there. "
         "5. Also write a plain 2-4 word 'title' and a quiet 3-5 word 'hook' (a human thought, not scenery). "
         f"Beats: {json.dumps(beats, ensure_ascii=False, separators=(',', ':'))}. "
-        'Answer only with JSON: {"title": "...", "hook": "...", "lines": ["...", ...]} '
+        + (f"Remember: anchor the story in the creator's brief ({brief_clean}). " if brief_clean else "")
+        + 'Answer only with JSON: {"title": "...", "hook": "...", "lines": ["...", ...]} '
         f"(exactly {len(beats)} strings in 'lines')."
     )
 

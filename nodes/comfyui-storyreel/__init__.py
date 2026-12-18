@@ -467,7 +467,7 @@ class StoryReelPlan:
                               temperature, seed, problems, narration_style=narration_style)
         if source == "writer" and narration:
             self._shorten(plan, writer_model.strip(), language, temperature, seed, problems,
-                          by_name=by_name, strict_sync=expressive)
+                          by_name=by_name, strict_sync=expressive, brief=brief)
         if narration:
             planner.trim_lines(
                 plan,
@@ -553,7 +553,7 @@ class StoryReelPlan:
             plan["hook"] = str(reply["hook"]).strip().strip('"')
 
     @staticmethod
-    def _shorten(plan, writer, language, temperature, seed, problems, by_name=None, strict_sync=False):
+    def _shorten(plan, writer, language, temperature, seed, problems, by_name=None, strict_sync=False, brief=""):
         """One request to shorten every line too long to speak over its item (cutting
         them off mid-sentence reads badly)."""
         wps = planner.EXPRESSIVE_WPS if strict_sync else planner.WORDS_PER_SECOND
@@ -565,9 +565,12 @@ class StoryReelPlan:
                 "max_words": max(3, int(max(planner._window_seconds(plan["items"], k, by_name, strict_sync)
                                             - (0.65 if strict_sync else 0.0), 1.2) * wps))}
                for k in todo]
+        brief_clean = (brief or "").strip()
         prompt = (f"These narration lines for a short reel, in {language}, are too long for their shots. Rewrite each "
-                  "one slightly shorter without changing its natural tone. Drop extra details rather than compressing grammar: write ONE "
-                  "complete, natural spoken sentence with every 'I', 'the', 'a', 'my', and verb intact, keeping any "
+                  "one slightly shorter without changing its natural tone. "
+                  + (f"Preserve the key story facts, places, and payoff from the creator's brief ({brief_clean}) while trimming filler words. "
+                     if brief_clean else "Drop extra details rather than compressing grammar: ")
+                  + "Write ONE complete, natural spoken sentence with every 'I', 'the', 'a', 'my', and verb intact, keeping any "
                   "pause ('...' or '—') and the human first-person voice: "
                   f"{json.dumps(ask, ensure_ascii=False)}. "
                   "Think briefly once cleanly without counting words in your thoughts, "
