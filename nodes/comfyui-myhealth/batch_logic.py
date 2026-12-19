@@ -3,7 +3,8 @@
   1. note which LLMs the gate has loaded (`/gate/status`),
   2. let MyHealth run every queued AI job (plans, tips, ...) through the gate and wait,
   3. while that LLM is still loaded, let it write the video prompt for each missing clip,
-  4. free GPU 0 once and render every missing exercise clip (render_clip, from the node),
+  4. render every missing exercise clip (render_clip, from the node) on ComfyUI's own GPU
+     without unloading LLMs from GPU 0 (RTX 3090),
   5. give the GPUs back: load the LLMs that were loaded before, unless someone loaded
      another model meanwhile (then their choice stands, like the documentary runs).
 
@@ -75,7 +76,7 @@ class Gate:
 
 
 def run_batch(app: Http, gate: Gate, render_clip, free_comfy, progress=lambda done, total, text: None,
-              free_gpu=None, gpu: int = 0, max_clips: int = 30, llm_timeout: float = 4 * 3600,
+              free_gpu=None, gpu: int | None = None, max_clips: int = 30, llm_timeout: float = 4 * 3600,
               poll: float = 5.0, log=print) -> dict:
     """The whole batch. render_clip(item) -> dict(clip=bytes, step1..3=bytes, seed=int, seconds=int).
     free_comfy() unloads ComfyUI's own models at the end. Returns a summary."""
@@ -106,7 +107,7 @@ def run_batch(app: Http, gate: Gate, render_clip, free_comfy, progress=lambda do
                 time.sleep(poll)
             else:
                 summary["note"] = "AI jobs did not finish in time"
-            used.add("qwen3.8-fast")
+            used.add("qwen3.8:27b")
         # ---- 2. clip prompts: the LLM is still loaded, so it writes the video prompts now
         clips = app.call("GET", "/internal/batch").get("clips", [])[:max_clips]
         if clips:
@@ -115,16 +116,17 @@ def run_batch(app: Http, gate: Gate, render_clip, free_comfy, progress=lambda do
                 r = app.call("POST", "/internal/batch/clip-prompts", {}, timeout=1800)
                 log(f"[myhealth] clip prompts: {r.get('written', 0)} written by the LLM, "
                     f"{r.get('kept_template', 0)} kept the template")
-                used.add("qwen3.8-fast")
+                used.add("qwen3.8:27b")
             except NET_ERRORS as e:
                 log(f"[myhealth] clip prompts failed ({e}); using the template prompts")
             clips = app.call("GET", "/internal/batch").get("clips", [])[:max_clips]
-        # ---- 3. clips: free GPU 0 once, then render them all
-        if clips:
+        # ---- 3. clips: clear ComfyUI's own GPU if requested (never unload GPU 0 LLMs by default)
+        if clips and (free_gpu is not None or gpu is not None):
             try:
                 (free_gpu or (lambda: gate.unload(gpu)))()
             except NET_ERRORS as e:
                 log(f"[myhealth] could not free GPU {gpu} ({e}); trying anyway")
+        if clips:
             for i, item in enumerate(clips):
                 progress(i, len(clips), f"Clip {i + 1}/{len(clips)}: {item['name']}")
                 try:

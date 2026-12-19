@@ -233,7 +233,7 @@ class StoryReelAnalyze:
         cap_key = f"{vision_model}#v{CAPTION_VERSION}"
         todo = [f for f in files if cap_key not in (entries[f["key"]].get("captions") or {})]
         if todo:
-            # The vision model needs GPU 0's memory: ComfyUI's own models off it first.
+            # Keep ComfyUI's own GPU (RTX 3060) clear before analysis; LLMs run on RTX 3090.
             comfy.model_management.unload_all_models()
             comfy.model_management.soft_empty_cache()
         for f in todo:
@@ -368,8 +368,8 @@ class StoryReelPlan:
             moods = []
         return {"required": {
             "media": (MEDIA, {"tooltip": "From Story Reel Analyze"}),
-            "writer_model": ("STRING", {"default": "qwen3.8-think",
-                                        "tooltip": "Orders the story and writes the lines. qwen3.8-think (27B thinking) "
+            "writer_model": ("STRING", {"default": "qwen3.8:27b",
+                                        "tooltip": "Orders the story and writes the lines. qwen3.8:27b (27B thinking on RTX 3090) "
                                                    "plans & writes the best human stories; mistral-nemo:12b is faster on GPU 1"}),
             "mood": ([AUTO_MOOD] + moods, {"default": AUTO_MOOD,
                                            "tooltip": "The tone of the lines, the voice, the music and the look"}),

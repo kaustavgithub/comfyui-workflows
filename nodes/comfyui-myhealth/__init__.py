@@ -5,7 +5,8 @@ workflow "MyHealth - batch job". The node:
   1. notes which LLMs are loaded (LLM gate /gate/status),
   2. has MyHealth build every queued plan (MyHealth calls the gate for qwen3.8),
   3. has the loaded LLM write a video prompt for each missing exercise clip,
-  4. frees GPU 0 once and renders each missing exercise clip with Wan 2.2 TI2V 5B
+  4. frees GPU 1 (RTX 3060, small LLMs only — never GPU 0 / RTX 3090) once and renders
+     each missing exercise clip with Wan 2.2 TI2V 5B
      (text-to-video, plus start / middle / end stills), uploading each to MyHealth for review,
   5. frees ComfyUI's memory and loads the LLMs from step 1 again.
 
@@ -41,11 +42,7 @@ NEGATIVE = ("blurry, low quality, distorted body, extra limbs, extra fingers, de
             "missing equipment, floating weights, objects merging with the body, wrong exercise")
 
 
-def _gpu_index() -> int:
-    if not torch.cuda.is_available():
-        return 0
-    device = comfy.model_management.get_torch_device()
-    return device.index if device.index is not None else torch.cuda.current_device()
+GATE_GPU = int(os.environ.get("COMFY_GATE_GPU", "1"))
 
 
 def _wait_vram_settles(timeout: float = 90) -> None:
@@ -170,15 +167,16 @@ class MyHealthBatch:
             print(f"[myhealth] {text}")
 
         def free_gpu():
-            gpu = _gpu_index()
-            unloaded = gate.unload(gpu)
+            # Explicitly target GPU 1 (RTX 3060, small LLMs): inside the pinned pod,
+            # CUDA device.index is 0, which on the gate is the RTX 3090 (big LLMs).
+            unloaded = gate.unload(GATE_GPU)
             if unloaded:
-                print(f"[myhealth] unloaded from GPU {gpu}: {', '.join(unloaded)}")
+                print(f"[myhealth] unloaded from GPU {GATE_GPU}: {', '.join(unloaded)}")
             _wait_vram_settles()
 
         renderer = ClipRenderer(width, height, frames, steps, fps)
         summary = batch_logic.run_batch(app, gate, renderer, _free_comfy, progress=progress, free_gpu=free_gpu,
-                                        gpu=_gpu_index(), max_clips=max_clips)
+                                        gpu=GATE_GPU, max_clips=max_clips)
         text = (f"AI jobs: {summary['jobs_done']}/{summary['jobs']} done, {summary['jobs_failed']} failed. "
                 f"Clips: {summary['clips_done']} rendered, {summary['clips_failed']} failed. "
                 f"LLMs before: {', '.join(summary['before']) or 'none'}; reloaded: {', '.join(summary['restored']) or 'none'}."

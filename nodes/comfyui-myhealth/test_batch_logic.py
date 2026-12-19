@@ -65,13 +65,13 @@ def render_ok(item):
 
 
 class BatchTest(unittest.TestCase):
-    def test_one_unload_and_the_old_models_come_back(self):
-        app, gate = FakeApp(), FakeGate(["qwen3:14b", "pixtral:12b"])
+    def test_no_llm_unload_by_default_and_old_models_stay(self):
+        app, gate = FakeApp(), FakeGate(["qwen3.8:27b"])
         freed = []
         s = batch_logic.run_batch(app, gate, render_ok, lambda: freed.append(1), poll=0, log=lambda m: None)
         assert s["jobs_done"] == 2 and s["clips_done"] == 2
-        assert gate.unloaded == 1 and freed == [1]
-        assert gate.loaded == ["qwen3:14b", "pixtral:12b"] and s["restored"] == gate.loaded
+        assert gate.unloaded == 0 and freed == [1]
+        assert gate.loaded == [] and s["restored"] == []
         # plans before clips
         order = [p for _, p in app.calls]
         assert order.index("/internal/batch/llm/start") < order.index("/internal/batch/clip-prompts") \
@@ -79,7 +79,7 @@ class BatchTest(unittest.TestCase):
 
 
     def test_nothing_queued_touches_nothing(self):
-        app, gate = FakeApp(llm_queued=0, clips=0), FakeGate(["qwen3.8-fast"])
+        app, gate = FakeApp(llm_queued=0, clips=0), FakeGate(["qwen3.8:27b"])
         s = batch_logic.run_batch(app, gate, render_ok, lambda: None, poll=0, log=lambda m: None)
         assert gate.unloaded == 0 and gate.loaded == [] and s["jobs"] == 0
 
@@ -103,7 +103,7 @@ class BatchTest(unittest.TestCase):
             gate.now.append("qwen3-coder:30b")  # loaded by someone else during the clips
             return out
         gate.unload = unload_then_someone_loads
-        s = batch_logic.run_batch(app, gate, render_ok, lambda: None, poll=0, log=lambda m: None)
+        s = batch_logic.run_batch(app, gate, render_ok, lambda: None, gpu=1, poll=0, log=lambda m: None)
         assert s["restored"] == [] and gate.loaded == []
 
 

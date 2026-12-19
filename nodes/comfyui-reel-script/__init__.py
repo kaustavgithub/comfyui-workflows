@@ -109,9 +109,8 @@ class ReelScriptWriter:
             "required": {
                 "notes": ("STRING", {"forceInput": True}),
                 "prompt": ("STRING", {"multiline": True, "default": ""}),
-                "model": ("STRING", {"default": "qwen3.8-fast",
-                                     "tooltip": "Writer model served by the LLM gate. "
-                                                "qwen3.8-fast is qwen3.8:27b with thinking disabled"}),
+                "model": ("STRING", {"default": "qwen3.8:27b",
+                                     "tooltip": "Writer model served by the LLM gate (qwen3.8:27b on GPU 0 / RTX 3090)."}),
                 "temperature": ("FLOAT", {"default": 0.9, "min": 0.0, "max": 2.0, "step": 0.05}),
                 "repeat_penalty": ("FLOAT", {"default": 1.15, "min": 0.0, "max": 2.0, "step": 0.01}),
                 "top_p": ("FLOAT", {"default": 0.92, "min": 0.0, "max": 1.0, "step": 0.01}),

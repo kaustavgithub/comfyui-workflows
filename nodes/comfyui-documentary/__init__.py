@@ -473,7 +473,7 @@ def _llm_json(model, content, schema, temperature, seed, images=None, tries=3, m
     if images:
         parts = [{"type": "text", "text": content}] + [
             {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}} for b64 in images]
-    wants_think = "think" in (model or "").lower()
+    wants_think = "think" in (model or "").lower() or "qwen3.8" in (model or "").lower()
     eff_tokens = max(max_tokens, 16384) if wants_think else max_tokens
     reply = ""
     for attempt in range(tries):
@@ -689,17 +689,16 @@ def _local_first(load):
 
 
 def _free_gpu(timeout=90):
-    """Unload the LLMs on ComfyUI's GPU (e.g. a chat model from Open WebUI, or
-    this run's own writer), so the next step has the GPU; they reload on their
-    next use. Then wait for the GPU's free memory to settle (a model's memory
-    is released a moment after it stops)."""
+    """Unload small LLMs on ComfyUI's GPU (GPU 1, RTX 3060) and wait for VRAM
+    to settle. NEVER use CUDA device.index here: inside the pinned pod, the
+    RTX 3060 shows as device 0, so calling /gate/unload?gpu=0 would unload the
+    big LLMs on GPU 0 (RTX 3090). Use COMFY_GATE_GPU (default 1)."""
     import time
 
     if not torch.cuda.is_available():
         return
     device = comfy.model_management.get_torch_device()
-    # Indexes match the gate's: ComfyUI runs with CUDA_DEVICE_ORDER=PCI_BUS_ID.
-    gpu = device.index if device.index is not None else torch.cuda.current_device()
+    gpu = int(os.environ.get("COMFY_GATE_GPU", "1"))
     try:
         done = _llm_request(f"/gate/unload?gpu={gpu}", {}, timeout=timeout).get("unloaded", [])
         if done:
